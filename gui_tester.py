@@ -15,8 +15,8 @@ Key Features:
 - Manual Axis Control & Precision Jogging: 6-DoF joint sliders, direct numeric inputs,
   per-joint Move buttons, Move to Target, Home pose, custom Start pose saving/recall,
   and sync-to-robot.
-- Compliant Freedrive Mode: Toggle freedrive for manual guidance with automatic
-  interruption during commanded moves and auto-restore after rollouts.
+- Compliant Freedrive Mode: Off by default; only enabled when the user explicitly clicks
+  the Freedrive button in the GUI (never automatically enabled or restored).
 - Live Console Log Output: Embedded timestamped terminal console with stdout/stderr redirection.
 - Simulation / Mock Fallback: `--mock` flag for full offline testing without physical arm.
 """
@@ -470,13 +470,12 @@ class RobotRTDEWorker(QThread):
 
         # Command queues & thread synchronization
         self._cmd_lock = QMutex()
-        self._cmd_toggle_freedrive = False
+        self._cmd_freedrive_target: Optional[bool] = None
         self._cmd_disconnect = False
         self._cmd_target_pose: Optional[Dict[str, float]] = None
 
-        # Commanded motion state & automatic freedrive restoration
+        # Commanded motion state (Freedrive is never automatically restored after motion)
         self._motion_in_progress = False
-        self._motion_restore_freedrive = False
         self._motion_target_q = [0.0] * 6
         self._motion_start_time = 0.0
         self._motion_timeout = 5.0
@@ -504,9 +503,19 @@ class RobotRTDEWorker(QThread):
     def is_freedrive_active(self) -> bool:
         return self._freedrive_active
 
-    def request_toggle_freedrive(self):
+    def request_set_freedrive(self, enabled: bool):
+        """Explicitly sets Freedrive state (True only from user GUI button; False for safety interlocks)."""
         with QMutexLocker(self._cmd_lock):
-            self._cmd_toggle_freedrive = True
+            self._cmd_freedrive_target = bool(enabled)
+
+    def request_disable_freedrive(self):
+        """Safety-only helper that guarantees Freedrive is turned OFF (can never toggle it ON)."""
+        self.request_set_freedrive(False)
+
+    def request_toggle_freedrive(self):
+        """Toggles Freedrive strictly in response to the user clicking the GUI Freedrive button."""
+        with QMutexLocker(self._cmd_lock):
+            self._cmd_freedrive_target = not self._freedrive_active
 
     def request_move_pose(self, pose: Dict[str, float]):
         with QMutexLocker(self._cmd_lock):
@@ -595,37 +604,35 @@ class RobotRTDEWorker(QThread):
             with QMutexLocker(self._cmd_lock):
                 if self._cmd_disconnect:
                     break
-                if self._cmd_toggle_freedrive:
-                    self._cmd_toggle_freedrive = False
-                    self._motion_restore_freedrive = False
-                    new_state = not self._freedrive_active
-                    try:
-                        if self._robot and hasattr(self._robot, "enable_freedrive"):
-                            if new_state:
-                                self._robot.enable_freedrive()
-                            else:
-                                self._robot.disable_freedrive()
-                        self._freedrive_active = new_state
-                        self.freedrive_state_changed.emit(self._freedrive_active)
-                    except Exception as err:
-                        print(f"[ERROR] Failed to toggle Freedrive: {err}")
+                if self._cmd_freedrive_target is not None:
+                    new_state = bool(self._cmd_freedrive_target)
+                    self._cmd_freedrive_target = None
+                    if new_state != self._freedrive_active:
+                        try:
+                            if self._robot and hasattr(self._robot, "enable_freedrive"):
+                                if new_state:
+                                    self._robot.enable_freedrive()
+                                else:
+                                    self._robot.disable_freedrive()
+                            self._freedrive_active = new_state
+                            self.freedrive_state_changed.emit(self._freedrive_active)
+                        except Exception as err:
+                            print(f"[ERROR] Failed to set Freedrive={new_state}: {err}")
 
                 if self._cmd_target_pose is not None:
                     target_pose = self._cmd_target_pose
                     self._cmd_target_pose = None
 
-                    was_freedrive = self._freedrive_active or self._motion_restore_freedrive
                     if self._freedrive_active:
                         try:
                             if self._robot and hasattr(self._robot, "disable_freedrive"):
                                 self._robot.disable_freedrive()
                             self._freedrive_active = False
                             self.freedrive_state_changed.emit(False)
-                            print("[MOTION] Freedrive temporarily paused for commanded motion.")
+                            print("[MOTION] Freedrive disabled for commanded motion (remains locked after move).")
                         except Exception as err:
                             print(f"[ERROR] Failed to disable Freedrive before move: {err}")
 
-                    self._motion_restore_freedrive = was_freedrive
                     self._motion_target_q = [float(target_pose[f"{j}.pos"]) for j in UR5E_JOINTS]
                     self._motion_in_progress = True
                     self._motion_start_time = time.perf_counter()
@@ -644,7 +651,6 @@ class RobotRTDEWorker(QThread):
                         except Exception as err:
                             print(f"[ERROR] Motion command failed: {err}")
                             self._motion_in_progress = False
-                            self._motion_restore_freedrive = False
 
             # Telemetry acquisition
             if not self.mock and self._robot and self._robot.rx:
@@ -677,20 +683,9 @@ class RobotRTDEWorker(QThread):
                     if current_disp < 0.02:
                         self._motion_in_progress = False
                         print(f"[MOTION] Target reached in {elapsed:.2f}s.")
-                        if self._motion_restore_freedrive:
-                            self._motion_restore_freedrive = False
-                            try:
-                                if hasattr(self._robot, "enable_freedrive"):
-                                    self._robot.enable_freedrive()
-                                self._freedrive_active = True
-                                self.freedrive_state_changed.emit(True)
-                                print("[MOTION] Freedrive automatically restored.")
-                            except Exception as err:
-                                print(f"[ERROR] Failed to restore Freedrive: {err}")
                     elif elapsed >= self._motion_timeout and time_since_progress >= 4.0:
                         # Only time out if total timeout expired AND no progress made for 4.0 seconds
                         self._motion_in_progress = False
-                        self._motion_restore_freedrive = False
                         print(f"[WARNING] Motion timed out after {elapsed:.1f}s without progress (max joint err: {math.degrees(current_disp):.1f}°).")
             else:
                 # Synthetic realistic UR5e telemetry
@@ -706,14 +701,8 @@ class RobotRTDEWorker(QThread):
                     if max_err < 0.005:
                         self._motion_in_progress = False
                         print(f"[MOTION] Mock target reached ({elapsed:.2f}s).")
-                        if self._motion_restore_freedrive:
-                            self._motion_restore_freedrive = False
-                            self._freedrive_active = True
-                            self.freedrive_state_changed.emit(True)
-                            print("[MOTION] Freedrive automatically restored.")
                     elif elapsed >= self._motion_timeout:
                         self._motion_in_progress = False
-                        self._motion_restore_freedrive = False
                         print(f"[WARNING] Mock motion timed out after {elapsed:.1f}s.")
                 elif self._freedrive_active:
                     for i in range(6):
@@ -854,7 +843,7 @@ class PolicyRolloutWorker(QThread):
         print(f"  • Checkpoint Path:    {self.model_path}")
         print(f"  • Target Duration:    {self.duration_s:.1f}s ({int(self.duration_s * self.control_fps)} steps @ {self.control_fps} Hz)")
         print(f"  • Max Joint Jump:     ±{self.max_jump_deg}°")
-        print(f"  • Post-Test Reset:    {'Return to Start Pose' if self.return_start_after else ('Auto-Restore Freedrive' if self.auto_freedrive_after else 'Position Hold')}")
+        print(f"  • Post-Test Reset:    {'Return to Start Pose' if self.return_start_after else 'Position Hold (Freedrive OFF)'}")
         print("=" * 75 + "\n")
 
         # 1. Load Policy and Pre/Post Processors
@@ -1058,10 +1047,10 @@ class PolicyRolloutWorker(QThread):
         if max_delta_deg > self.max_jump_deg:
             print(f"[SAFETY WARNING] Initial predicted shift of {max_delta_deg:.1f}° exceeds safety limit (±{self.max_jump_deg}°).")
 
-        # 3. Disable Freedrive for Autonomous Rollout
+        # 3. Disable Freedrive for Autonomous Rollout (never toggles it ON)
         print("[3/4] Ensuring Freedrive mode is deactivated for autonomous execution...")
         if self.robot_worker.is_freedrive_active:
-            self.robot_worker.request_toggle_freedrive()
+            self.robot_worker.request_disable_freedrive()
             time.sleep(0.3)
 
         # 4. Continuous Closed-Loop Rollout Loop (Smooth speedj + EMA + Accel/Vel Limiting)
@@ -1236,11 +1225,11 @@ class PolicyRolloutWorker(QThread):
             print(f"[ERROR] {msg}")
             success = False
 
-        # 5. Post-Test Behavior (ONLY on clean completion — NEVER enter Freedrive on user Stop/Abort!)
+        # 5. Post-Test Behavior (Freedrive is NEVER enabled automatically — only via the GUI button)
         if self._abort_requested:
-            print("\n[ABORT] Rollout interrupted by user. Robot holding position safely (Freedrive NOT enabled).")
+            print("\n[ABORT] Rollout interrupted by user. Robot holding position safely (Freedrive OFF).")
         elif not success:
-            print("\n[POST-TEST] Rollout stopped due to error. Robot holding position safely (Freedrive NOT enabled).")
+            print("\n[POST-TEST] Rollout stopped due to error. Robot holding position safely (Freedrive OFF).")
         elif self.return_start_after:
             print(f"\n[POST-TEST] Returning arm to stored Start Position and opening gripper ({self.start_gripper_mm:.1f} mm)...")
             start_action = {f"{j}.pos": math.radians(self.start_pose_deg.get(j, 0.0)) for j in UR5E_JOINTS}
@@ -1252,10 +1241,8 @@ class PolicyRolloutWorker(QThread):
                 except Exception:
                     pass
             time.sleep(1.0)
-        elif self.auto_freedrive_after:
-            print("\n[POST-TEST] Automatically restoring Freedrive mode for manual arm guidance...")
-            if not self.robot_worker.is_freedrive_active:
-                self.robot_worker.request_toggle_freedrive()
+        else:
+            print("\n[POST-TEST] Rollout completed. Robot holding position safely (Freedrive OFF).")
 
         self.rollout_finished.emit(success, msg)
 
@@ -1682,12 +1669,6 @@ class UR5ePolicyTesterStudio(QMainWindow):
         opts_row.addWidget(lbl_jump)
         opts_row.addWidget(self.spin_max_jump)
         opts_row.addStretch()
-
-        self.chk_auto_freedrive = QCheckBox("Auto-enable Freedrive after test")
-        self.chk_auto_freedrive.setChecked(True)
-        self.chk_auto_freedrive.setStyleSheet("color: #cbd5e1; font-size: 11px;")
-        self.chk_auto_freedrive.setToolTip("Automatically unlock arm in Freedrive only when rollout completes normally (never on Stop/Abort)")
-        opts_row.addWidget(self.chk_auto_freedrive)
 
         self.chk_return_start = QCheckBox("Return to Start Pose")
         self.chk_return_start.setChecked(False)
@@ -3021,7 +3002,7 @@ class UR5ePolicyTesterStudio(QMainWindow):
                 }
             """)
             if hasattr(self, "lbl_jog_notice"):
-                self.lbl_jog_notice.setText("Freedrive ACTIVE — Commanded motion will pause & restore freedrive")
+                self.lbl_jog_notice.setText("Freedrive ACTIVE — Commanded motion will lock joints (disable freedrive)")
                 self.lbl_jog_notice.setStyleSheet("color: #f59e0b; font-size: 10px; font-weight: bold;")
             print("[INFO] Freedrive ENABLED — Robot arm is compliant for hand guiding.")
         else:
@@ -3148,10 +3129,10 @@ class UR5ePolicyTesterStudio(QMainWindow):
                 self.btn_toggle_gamepad.setChecked(False)
                 return
 
-            # Safety Interlock: Mutual exclusivity with Freedrive
+            # Safety Interlock: Mutual exclusivity with Freedrive (explicit disable only)
             if self.freedrive_active:
                 print("[GAMEPAD] Automatically disabling Freedrive mode to engage Gamepad Teleoperation.")
-                self.robot_worker.request_toggle_freedrive()
+                self.robot_worker.request_disable_freedrive()
 
             # Ensure shared socket is provided to gamepad worker
             if hasattr(self.robot_worker, "_robot") and self.robot_worker._robot:
@@ -3654,7 +3635,6 @@ class UR5ePolicyTesterStudio(QMainWindow):
 
         duration = self.spin_duration.value()
         max_jump = self.spin_max_jump.value()
-        auto_fd = self.chk_auto_freedrive.isChecked()
         return_start = self.chk_return_start.isChecked()
 
         # Update UI Controls to Active Rollout State
@@ -3694,7 +3674,7 @@ class UR5ePolicyTesterStudio(QMainWindow):
             smoothing_alpha=smooth_alpha,
             max_joint_vel_rads=max_vel,
             max_joint_acc_rads2=max_acc,
-            auto_freedrive_after=auto_fd,
+            auto_freedrive_after=False,
             return_start_after=return_start,
             start_pose_deg=self.start_position,
             device_name="cuda" if (torch and torch.cuda.is_available()) else "cpu",

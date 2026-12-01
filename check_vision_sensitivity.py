@@ -137,7 +137,7 @@ def run_vision_sensitivity_check(checkpoint_path: str | Path, dataset_path: str 
     print(f"  • Dataset Grasp Spread: LEFT(ep{ep_left[0]}) vs RIGHT(ep{ep_right[0]}) max={gt_lr_max:.1f}° | NEAR(ep{ep_near[0]}) vs FAR(ep{ep_far[0]}) max={gt_nf_max:.1f}°")
     print("=" * 72)
 
-    ds = LeRobotDataset(f"local/{ds_dir.name}", root=ds_dir, video_backend="pyav")
+    ds = LeRobotDataset(f"local/{ds_dir.name}", root=ds_dir, tolerance_s=0.05, video_backend="pyav")
 
     def predict_chunk(state_t: torch.Tensor, imgs: dict[str, torch.Tensor]) -> np.ndarray:
         batch = {"observation.state": state_t.clone()}

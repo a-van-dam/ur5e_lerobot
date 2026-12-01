@@ -1188,8 +1188,18 @@ class RobotTrainer:
                 delta_timestamps[k] = make_delta_timestamps(getattr(cfg, "observation_delta_indices", None), meta.fps)
 
         # 4. Instantiate LeRobotDataset
+        # Allow a 1.5-frame timestamp tolerance (e.g. 0.05s @ 30 FPS) so a single
+        # dropped trailing frame from streaming H.264 encoding cleanly falls back
+        # to the adjacent frame instead of crashing DataLoader workers.
         repo_id = f"local/{self.dataset_path.name}"
-        dataset = LeRobotDataset(repo_id, root=self.dataset_path, delta_timestamps=delta_timestamps, video_backend="pyav")
+        ts_tolerance = max(0.05, 1.5 / max(1, meta.fps))
+        dataset = LeRobotDataset(
+            repo_id,
+            root=self.dataset_path,
+            delta_timestamps=delta_timestamps,
+            tolerance_s=ts_tolerance,
+            video_backend="pyav",
+        )
         total_samples = len(dataset)
         print(f"[DATASET] Ready with {total_samples} temporal-aligned samples.")
 

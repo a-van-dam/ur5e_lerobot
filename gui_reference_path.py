@@ -135,6 +135,7 @@ from camera_utils import (
     open_video_capture,
     resolve_camera_indices,
 )
+from camera_focus_widget import CameraFocusBar
 
 # Default Network and Kinematic Configuration
 DEFAULT_ROBOT_IP = "192.168.1.102"
@@ -419,6 +420,15 @@ class CameraFeedWidget(QWidget):
         self.video_canvas.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.video_canvas.setMinimumSize(220, 160)
         layout.addWidget(self.video_canvas)
+
+        # Software Focus Bar (auto-detects V4L2 focus support; hidden for fixed-focus cameras)
+        self.focus_bar = CameraFocusBar(self.camera_id, parent=self)
+        layout.addWidget(self.focus_bar)
+
+    def set_camera_id(self, camera_id: int, apply_initial: bool = True):
+        self.camera_id = int(camera_id)
+        if hasattr(self, "focus_bar") and self.focus_bar is not None:
+            self.focus_bar.set_camera_id(self.camera_id, apply_initial=apply_initial)
 
     @pyqtSlot(int, float)
     def update_fps(self, cam_id: int, fps: float):
@@ -1944,7 +1954,7 @@ class ReferencePathStudio(QMainWindow):
         cam_id = self.combo_cam1.currentData()
         if cam_id is not None and hasattr(self, "camera_worker_1"):
             self.camera_1_index = int(cam_id)
-            self.cam_widget_1.camera_id = self.camera_1_index
+            self.cam_widget_1.set_camera_id(self.camera_1_index)
             self.cam_widget_1.lbl_title.setText(f"<b>Cam 1: /dev/video{self.camera_1_index}</b>")
             self.camera_worker_1.set_camera_id(self.camera_1_index)
             self.log(f"Camera 1 switched to device /dev/video{self.camera_1_index}")
@@ -1953,7 +1963,7 @@ class ReferencePathStudio(QMainWindow):
         cam_id = self.combo_cam2.currentData()
         if cam_id is not None and hasattr(self, "camera_worker_2"):
             self.camera_2_index = int(cam_id)
-            self.cam_widget_2.camera_id = self.camera_2_index
+            self.cam_widget_2.set_camera_id(self.camera_2_index)
             self.cam_widget_2.lbl_title.setText(f"<b>Cam 2: /dev/video{self.camera_2_index}</b>")
             self.camera_worker_2.set_camera_id(self.camera_2_index)
             self.log(f"Camera 2 switched to device /dev/video{self.camera_2_index}")

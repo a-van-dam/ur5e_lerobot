@@ -154,6 +154,7 @@ from camera_utils import (
     open_video_capture,
     resolve_camera_indices,
 )
+from camera_focus_widget import CameraFocusBar
 
 # Default Configuration
 DEFAULT_ROBOT_IP = "192.168.1.102"
@@ -1285,10 +1286,19 @@ class CameraFeedWidget(QFrame):
         self.video_canvas.roi_drawn.connect(self._on_canvas_roi_drawn)
         layout.addWidget(self.video_canvas)
 
+        # Software Focus Bar (auto-detects V4L2 focus support; hidden for fixed-focus cameras)
+        self.focus_bar = CameraFocusBar(self.camera_id, parent=self)
+        layout.addWidget(self.focus_bar)
+
         # Blinking timer for REC badge
         self._blink_timer = QTimer(self)
         self._blink_timer.timeout.connect(self._toggle_rec_blink)
         self._blink_visible = True
+
+    def set_camera_id(self, camera_id: int, apply_initial: bool = True):
+        self.camera_id = int(camera_id)
+        if hasattr(self, "focus_bar") and self.focus_bar is not None:
+            self.focus_bar.set_camera_id(self.camera_id, apply_initial=apply_initial)
 
     def _on_canvas_roi_drawn(self, roi: Optional[List[float]]):
         self.set_roi(roi, emit_signal=True)
@@ -3183,7 +3193,7 @@ class UR5eRecorderStudio(QMainWindow):
     def _restart_camera_worker_1(self):
         if self.camera_worker_1 is not None:
             self.camera_worker_1.stop()
-        self.cam_widget_1.camera_id = self.camera_1_index
+        self.cam_widget_1.set_camera_id(self.camera_1_index)
         self.cam_widget_1.lbl_title.setText(f"Camera 1: Workspace (/dev/video{self.camera_1_index})")
         self.camera_worker_1 = CameraWorker(
             self.camera_1_index, self.target_fps, self.camera_width, self.camera_height, self.mock_mode, self.is_grayscale
@@ -3197,7 +3207,7 @@ class UR5eRecorderStudio(QMainWindow):
     def _restart_camera_worker_2(self):
         if self.camera_worker_2 is not None:
             self.camera_worker_2.stop()
-        self.cam_widget_2.camera_id = self.camera_2_index
+        self.cam_widget_2.set_camera_id(self.camera_2_index)
         self.cam_widget_2.lbl_title.setText(f"Camera 2: Wrist Flange (/dev/video{self.camera_2_index})")
         if self.enable_dual_cameras:
             self.camera_worker_2 = CameraWorker(
@@ -3396,13 +3406,15 @@ class UR5eRecorderStudio(QMainWindow):
             self._restart_camera_worker_1()
         elif hasattr(self, "camera_worker_1") and self.camera_worker_1:
             self.camera_worker_1.request_reconnect()
+            self.cam_widget_1.focus_bar.refresh_capabilities(apply_initial=False)
 
         if cam2_changed:
             self._restart_camera_worker_2()
         elif hasattr(self, "camera_worker_2") and self.camera_worker_2:
             self.camera_worker_2.request_reconnect()
+            self.cam_widget_2.focus_bar.refresh_capabilities(apply_initial=False)
         else:
-            self.cam_widget_2.camera_id = self.camera_2_index
+            self.cam_widget_2.set_camera_id(self.camera_2_index, apply_initial=False)
             self.cam_widget_2.lbl_title.setText(f"Camera 2: Wrist Flange (/dev/video{self.camera_2_index})")
 
         if hasattr(self, "status_bar"):

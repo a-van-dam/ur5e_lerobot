@@ -135,6 +135,7 @@ from camera_utils import (
     open_video_capture,
     resolve_camera_indices,
 )
+from camera_focus_widget import CameraFocusBar
 
 # =============================================================================
 # Defaults & Global Constants
@@ -1885,12 +1886,26 @@ class UR5ePolicyTesterStudio(QMainWindow):
         self.video_layout.setContentsMargins(0, 0, 0, 0)
         self.video_layout.setSpacing(6)
 
+        self.cam_panel_1 = QWidget()
+        cam_panel_1_layout = QVBoxLayout(self.cam_panel_1)
+        cam_panel_1_layout.setContentsMargins(0, 0, 0, 0)
+        cam_panel_1_layout.setSpacing(4)
         self.cam_widget_1 = VideoFeedWidget("Workspace Camera (Cam 1)")
-        self.video_layout.addWidget(self.cam_widget_1, stretch=1)
+        self.focus_bar_1 = CameraFocusBar(self.camera_1_index, parent=self.cam_panel_1)
+        cam_panel_1_layout.addWidget(self.cam_widget_1, stretch=1)
+        cam_panel_1_layout.addWidget(self.focus_bar_1)
+        self.video_layout.addWidget(self.cam_panel_1, stretch=1)
 
+        self.cam_panel_2 = QWidget()
+        cam_panel_2_layout = QVBoxLayout(self.cam_panel_2)
+        cam_panel_2_layout.setContentsMargins(0, 0, 0, 0)
+        cam_panel_2_layout.setSpacing(4)
         self.cam_widget_2 = VideoFeedWidget("Wrist Camera (Cam 2)")
-        self.cam_widget_2.setVisible(False)
-        self.video_layout.addWidget(self.cam_widget_2, stretch=1)
+        self.focus_bar_2 = CameraFocusBar(self.camera_2_index, parent=self.cam_panel_2)
+        cam_panel_2_layout.addWidget(self.cam_widget_2, stretch=1)
+        cam_panel_2_layout.addWidget(self.focus_bar_2)
+        self.cam_panel_2.setVisible(False)
+        self.video_layout.addWidget(self.cam_panel_2, stretch=1)
 
         left_column.addWidget(self.video_container, stretch=3)
         splitter.addWidget(left_widget)
@@ -2868,12 +2883,16 @@ class UR5ePolicyTesterStudio(QMainWindow):
 
     def set_dual_cameras_enabled(self, enabled: bool):
         self.enable_dual_cameras = enabled
+        if hasattr(self, "cam_panel_2"):
+            self.cam_panel_2.setVisible(enabled)
         self.cam_widget_2.setVisible(enabled)
         self.lbl_cam2.setVisible(enabled)
         self.combo_cam2.setVisible(enabled)
 
         if enabled:
             self.btn_toggle_cam2.setText("✖ 1-Camera Mode")
+            if hasattr(self, "focus_bar_2"):
+                self.focus_bar_2.set_camera_id(self.camera_2_index, apply_initial=True)
             if self.camera_worker_2 is None:
                 self.camera_worker_2 = CameraWorker(self.camera_2_index, self.target_fps, 320, 240, self.mock_mode, self.is_grayscale)
                 self.camera_worker_2.frame_ready.connect(self.cam_widget_2.update_frame)
@@ -2905,6 +2924,11 @@ class UR5ePolicyTesterStudio(QMainWindow):
             self.combo_cam2.setCurrentIndex(m2)
         self.combo_cam2.blockSignals(False)
 
+        if hasattr(self, "focus_bar_1"):
+            self.focus_bar_1.set_camera_id(self.camera_1_index)
+        if hasattr(self, "focus_bar_2"):
+            self.focus_bar_2.set_camera_id(self.camera_2_index)
+
         self.camera_worker_1 = CameraWorker(self.camera_1_index, self.target_fps, 320, 240, self.mock_mode, self.is_grayscale)
         self.camera_worker_1.frame_ready.connect(self.cam_widget_1.update_frame)
         self.camera_worker_1.fps_updated.connect(self.cam_widget_1.update_fps)
@@ -2923,6 +2947,8 @@ class UR5ePolicyTesterStudio(QMainWindow):
                 self._swap_cameras()
                 return
             self.camera_1_index = dev_idx
+            if hasattr(self, "focus_bar_1"):
+                self.focus_bar_1.set_camera_id(self.camera_1_index)
             self.camera_worker_1.stop()
             self.camera_worker_1 = CameraWorker(self.camera_1_index, self.target_fps, 320, 240, self.mock_mode, self.is_grayscale)
             self.camera_worker_1.frame_ready.connect(self.cam_widget_1.update_frame)
@@ -2936,6 +2962,8 @@ class UR5ePolicyTesterStudio(QMainWindow):
                 self._swap_cameras()
                 return
             self.camera_2_index = dev_idx
+            if hasattr(self, "focus_bar_2"):
+                self.focus_bar_2.set_camera_id(self.camera_2_index)
             if self.camera_worker_2:
                 self.camera_worker_2.stop()
                 self.camera_worker_2 = CameraWorker(self.camera_2_index, self.target_fps, 320, 240, self.mock_mode, self.is_grayscale)

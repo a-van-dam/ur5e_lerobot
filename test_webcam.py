@@ -29,6 +29,7 @@ try:
         QVBoxLayout,
         QWidget,
     )
+    from camera_focus_widget import CameraFocusBar
     PYQT6_AVAILABLE = True
 except ImportError:
     PYQT6_AVAILABLE = False
@@ -59,6 +60,7 @@ def run_qt_preview(caps):
 
         col.addWidget(title)
         col.addWidget(view, stretch=1)
+        col.addWidget(CameraFocusBar(idx, parent=central))
         row.addLayout(col, stretch=1)
         panels.append({
             "idx": idx,

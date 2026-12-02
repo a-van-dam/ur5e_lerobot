@@ -525,6 +525,19 @@ class HybridPathWorker(QThread):
                 target_idx, target_dist = find_nearest_waypoint(
                     self.waypoints, c_tcp, c_q, start_idx=interrupt_idx, search_ahead_only=True
                 )
+
+                # If the operator already took over past the end of the reference path,
+                # do NOT pull the arm backwards to the final waypoint — cleanly hand off
+                # full manual teleop control so recording can continue freely.
+                if target_idx >= N - 1:
+                    self.log_message.emit(
+                        "INFO",
+                        f"[HYBRID] Operator override reached end of reference path (#{target_idx + 1}/{N}). Handing off to manual teleop.",
+                    )
+                    if self.gamepad_teleop:
+                        self.gamepad_teleop.set_inhibited(False)
+                    break
+
                 target_wp = self.waypoints[target_idx]
                 target_q = list(target_wp.q)
 

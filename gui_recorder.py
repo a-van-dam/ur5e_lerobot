@@ -4369,9 +4369,30 @@ class UR5eRecorderStudio(QMainWindow):
     @pyqtSlot(bool, str)
     def on_hybrid_playback_finished(self, success: bool, message: str):
         print(f"[HYBRID] Playback finished: success={success}, msg={message}")
+        # Always unlock manual gamepad control once the reference path ends;
+        # NEVER auto-stop dataset recording — the user finishes the episode manually
+        # via the GUI 'End Episode' button, Space key, or Xbox Start button.
+        if hasattr(self, "gamepad_teleop") and self.gamepad_teleop is not None:
+            self.gamepad_teleop.set_inhibited(False)
+
         if self.is_recording and success:
-            print("[HYBRID] Reference path playback completed. Automatically saving episode demonstration...")
-            self.end_episode_and_save()
+            print("[HYBRID] Reference path reached its end. Continuing dataset recording in manual teleop mode...")
+            if hasattr(self, "lbl_hybrid_state"):
+                self.lbl_hybrid_state.setText("PATH DONE — MANUAL TELEOP")
+                self.lbl_hybrid_state.setStyleSheet("""
+                    color: #ffffff;
+                    background-color: #0284c7;
+                    border: 1px solid #38bdf8;
+                    border-radius: 4px;
+                    padding: 3px 8px;
+                    font-size: 11px;
+                    font-weight: bold;
+                """)
+            if hasattr(self, "status_bar"):
+                self.status_bar.showMessage(
+                    "Reference path finished — continue manually with gamepad, then press End Episode (Space / Xbox Start).",
+                    8000,
+                )
         elif hasattr(self, "lbl_hybrid_state"):
             self.lbl_hybrid_state.setText("COMPLETED" if success else "STOPPED")
 

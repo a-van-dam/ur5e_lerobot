@@ -253,7 +253,7 @@ class CameraWorker(QThread):
     fps_updated = pyqtSignal(float)
     status_signal = pyqtSignal(int, bool, str)
 
-    def __init__(self, camera_index: int, target_fps: int = 30, width: int = 320, height: int = 240, mock: bool = False, grayscale: bool = False):
+    def __init__(self, camera_index: int, target_fps: int = 30, width: int = 640, height: int = 480, mock: bool = False, grayscale: bool = False):
         super().__init__()
         self.camera_index = camera_index
         self.target_fps = target_fps
@@ -304,7 +304,8 @@ class CameraWorker(QThread):
                 ret, frame = self.cap.read()
                 if ret and frame is not None:
                     if frame.shape[1] != cur_w or frame.shape[0] != cur_h:
-                        frame = cv2.resize(frame, (cur_w, cur_h), interpolation=cv2.INTER_AREA)
+                        interp = cv2.INTER_AREA if (cur_w < frame.shape[1] or cur_h < frame.shape[0]) else cv2.INTER_LINEAR
+                        frame = cv2.resize(frame, (cur_w, cur_h), interpolation=interp)
                     with QMutexLocker(self._mutex):
                         is_gray = self._grayscale
                     if is_gray and len(frame.shape) == 3:
@@ -953,22 +954,38 @@ class PolicyRolloutWorker(QThread):
                 f"  • Camera ROI Masks:   Workspace={format_roi_label(roi_ws)} | Wrist={format_roi_label(roi_wr)}"
             )
 
-        # Inspect camera requirements
+        # Inspect camera requirements and sync live camera workers to native model resolution
         img_features = getattr(policy.config, "image_features", {}) or getattr(policy.config, "input_features", {})
         has_wrist_cam = "observation.images.wrist" in img_features
-        req_h, req_w = 240, 320
+        req_h, req_w = 480, 640
         if "observation.images.workspace" in img_features:
             shape = getattr(img_features["observation.images.workspace"], "shape", None)
             if shape and len(shape) >= 2:
-                req_h, req_w = shape[-2], shape[-1]
+                req_h, req_w = int(shape[-2]), int(shape[-1])
+        print(f"  • Image Resolution:   {req_w}x{req_h} (native model input)")
+
+        res_updated = False
+        if self.camera_worker_1 and (self.camera_worker_1.width != req_w or self.camera_worker_1.height != req_h):
+            self.camera_worker_1.update_resolution(req_w, req_h)
+            res_updated = True
+        if has_wrist_cam and self.camera_worker_2 and (self.camera_worker_2.width != req_w or self.camera_worker_2.height != req_h):
+            self.camera_worker_2.update_resolution(req_w, req_h)
+            res_updated = True
+        if res_updated:
+            time.sleep(max(0.08, 2.0 / max(1, self.control_fps)))
+
+        def _match_resolution(img: np.ndarray) -> np.ndarray:
+            if img.shape[1] != req_w or img.shape[0] != req_h:
+                interp = cv2.INTER_AREA if (req_w < img.shape[1] or req_h < img.shape[0]) else cv2.INTER_LINEAR
+                return cv2.resize(img, (req_w, req_h), interpolation=interp)
+            return img
 
         # 2. Capture Initial Observation & Trajectory Preview
         print("\n[2/4] Capturing current observation and computing trajectory plan preview...")
         cam1_frame = self.camera_worker_1.get_latest_frame()
         if cam1_frame is None:
             cam1_frame = np.zeros((req_h, req_w, 3), dtype=np.uint8)
-        if cam1_frame.shape[1] != req_w or cam1_frame.shape[0] != req_h:
-            cam1_frame = cv2.resize(cam1_frame, (req_w, req_h), interpolation=cv2.INTER_AREA)
+        cam1_frame = _match_resolution(cam1_frame)
         cam1_frame = apply_roi_mask(cam1_frame, roi_ws)
         if is_model_grayscale and len(cam1_frame.shape) == 3:
             cam1_frame = cv2.cvtColor(cv2.cvtColor(cam1_frame, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
@@ -991,8 +1008,7 @@ class PolicyRolloutWorker(QThread):
             cam2_frame = self.camera_worker_2.get_latest_frame()
             if cam2_frame is None:
                 cam2_frame = np.zeros((req_h, req_w, 3), dtype=np.uint8)
-            if cam2_frame.shape[1] != req_w or cam2_frame.shape[0] != req_h:
-                cam2_frame = cv2.resize(cam2_frame, (req_w, req_h), interpolation=cv2.INTER_AREA)
+            cam2_frame = _match_resolution(cam2_frame)
             cam2_frame = apply_roi_mask(cam2_frame, roi_wr)
             if is_model_grayscale and len(cam2_frame.shape) == 3:
                 cam2_frame = cv2.cvtColor(cv2.cvtColor(cam2_frame, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
@@ -1080,8 +1096,7 @@ class PolicyRolloutWorker(QThread):
                 frame = self.camera_worker_1.get_latest_frame()
                 if frame is None:
                     frame = np.zeros((req_h, req_w, 3), dtype=np.uint8)
-                if frame.shape[1] != req_w or frame.shape[0] != req_h:
-                    frame = cv2.resize(frame, (req_w, req_h), interpolation=cv2.INTER_AREA)
+                frame = _match_resolution(frame)
                 frame = apply_roi_mask(frame, roi_ws)
 
                 # 2. Grab current joint angles (+ live cached gripper width if 7-DoF policy)
@@ -1113,8 +1128,7 @@ class PolicyRolloutWorker(QThread):
                     w_frame = self.camera_worker_2.get_latest_frame()
                     if w_frame is None:
                         w_frame = np.zeros((req_h, req_w, 3), dtype=np.uint8)
-                    if w_frame.shape[1] != req_w or w_frame.shape[0] != req_h:
-                        w_frame = cv2.resize(w_frame, (req_w, req_h), interpolation=cv2.INTER_AREA)
+                    w_frame = _match_resolution(w_frame)
                     w_frame = apply_roi_mask(w_frame, roi_wr)
                     if is_model_grayscale and len(w_frame.shape) == 3:
                         w_frame = cv2.cvtColor(cv2.cvtColor(w_frame, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
@@ -1325,8 +1339,10 @@ class UR5ePolicyTesterStudio(QMainWindow):
         # Setup Hotkeys
         self.setup_shortcuts()
 
-        # Start Camera Worker (Primary)
-        self.camera_worker_1 = CameraWorker(self.camera_1_index, self.target_fps, 320, 240, self.mock_mode, self.is_grayscale)
+        # Start Camera Worker (Primary) at native 640x480 (auto-synced to loaded model resolution)
+        self.camera_width: int = 640
+        self.camera_height: int = 480
+        self.camera_worker_1 = CameraWorker(self.camera_1_index, self.target_fps, self.camera_width, self.camera_height, self.mock_mode, self.is_grayscale)
         self.camera_worker_1.frame_ready.connect(self.cam_widget_1.update_frame)
         self.camera_worker_1.fps_updated.connect(self.cam_widget_1.update_fps)
         self.camera_worker_1.start()
@@ -2717,6 +2733,23 @@ class UR5ePolicyTesterStudio(QMainWindow):
             self.model_camera_names = list(cams)
             cam_str = f"{len(cams)}-Cam ({' + '.join(cams)})"
 
+            # Detect trained image resolution (e.g. 640x480 or 320x240) and sync live CameraWorkers
+            req_h, req_w = 480, 640
+            for feat_key in ("observation.images.workspace", "observation.images.wrist"):
+                feat_meta = features.get(feat_key)
+                if isinstance(feat_meta, dict):
+                    shape = feat_meta.get("shape")
+                    if isinstance(shape, (list, tuple)) and len(shape) >= 2:
+                        req_h, req_w = int(shape[-2]), int(shape[-1])
+                        break
+            self.camera_width = req_w
+            self.camera_height = req_h
+            if getattr(self, "camera_worker_1", None) is not None:
+                self.camera_worker_1.update_resolution(req_w, req_h)
+            if getattr(self, "camera_worker_2", None) is not None:
+                self.camera_worker_2.update_resolution(req_w, req_h)
+            res_badge = f"{req_w}x{req_h}"
+
             device_str = "CUDA (RTX)" if (torch and torch.cuda.is_available()) else "CPU"
 
             # Check if checkpoint was trained in grayscale mode
@@ -2794,7 +2827,7 @@ class UR5ePolicyTesterStudio(QMainWindow):
             else:
                 self.on_action_steps_changed(trained_n_steps)
 
-            info_text = f"✔ {policy_type.upper()} | Cams: {cam_str} | Mode: {mode_badge} | Device: {device_str} | Checkpoint: {p.parent.name}"
+            info_text = f"✔ {policy_type.upper()} | Cams: {cam_str} | Res: {res_badge} | Mode: {mode_badge} | Device: {device_str} | Checkpoint: {p.parent.name}"
             self.lbl_model_info.setText(info_text)
             self.lbl_model_info.setStyleSheet("background-color: #0b1120; color: #4ade80; border: 1px solid #166534; font-weight: bold;")
             print(f"[MODEL] Inspected checkpoint: {info_text}")
@@ -2875,7 +2908,7 @@ class UR5ePolicyTesterStudio(QMainWindow):
             if hasattr(self, "focus_bar_2"):
                 self.focus_bar_2.set_camera_id(self.camera_2_index, apply_initial=True)
             if self.camera_worker_2 is None:
-                self.camera_worker_2 = CameraWorker(self.camera_2_index, self.target_fps, 320, 240, self.mock_mode, self.is_grayscale)
+                self.camera_worker_2 = CameraWorker(self.camera_2_index, self.target_fps, self.camera_width, self.camera_height, self.mock_mode, self.is_grayscale)
                 self.camera_worker_2.frame_ready.connect(self.cam_widget_2.update_frame)
                 self.camera_worker_2.fps_updated.connect(self.cam_widget_2.update_fps)
                 self.camera_worker_2.start()
@@ -2910,13 +2943,13 @@ class UR5ePolicyTesterStudio(QMainWindow):
         if hasattr(self, "focus_bar_2"):
             self.focus_bar_2.set_camera_id(self.camera_2_index)
 
-        self.camera_worker_1 = CameraWorker(self.camera_1_index, self.target_fps, 320, 240, self.mock_mode, self.is_grayscale)
+        self.camera_worker_1 = CameraWorker(self.camera_1_index, self.target_fps, self.camera_width, self.camera_height, self.mock_mode, self.is_grayscale)
         self.camera_worker_1.frame_ready.connect(self.cam_widget_1.update_frame)
         self.camera_worker_1.fps_updated.connect(self.cam_widget_1.update_fps)
         self.camera_worker_1.start()
 
         if self.enable_dual_cameras:
-            self.camera_worker_2 = CameraWorker(self.camera_2_index, self.target_fps, 320, 240, self.mock_mode, self.is_grayscale)
+            self.camera_worker_2 = CameraWorker(self.camera_2_index, self.target_fps, self.camera_width, self.camera_height, self.mock_mode, self.is_grayscale)
             self.camera_worker_2.frame_ready.connect(self.cam_widget_2.update_frame)
             self.camera_worker_2.fps_updated.connect(self.cam_widget_2.update_fps)
             self.camera_worker_2.start()
@@ -2931,7 +2964,7 @@ class UR5ePolicyTesterStudio(QMainWindow):
             if hasattr(self, "focus_bar_1"):
                 self.focus_bar_1.set_camera_id(self.camera_1_index)
             self.camera_worker_1.stop()
-            self.camera_worker_1 = CameraWorker(self.camera_1_index, self.target_fps, 320, 240, self.mock_mode, self.is_grayscale)
+            self.camera_worker_1 = CameraWorker(self.camera_1_index, self.target_fps, self.camera_width, self.camera_height, self.mock_mode, self.is_grayscale)
             self.camera_worker_1.frame_ready.connect(self.cam_widget_1.update_frame)
             self.camera_worker_1.fps_updated.connect(self.cam_widget_1.update_fps)
             self.camera_worker_1.start()
@@ -2947,7 +2980,7 @@ class UR5ePolicyTesterStudio(QMainWindow):
                 self.focus_bar_2.set_camera_id(self.camera_2_index)
             if self.camera_worker_2:
                 self.camera_worker_2.stop()
-                self.camera_worker_2 = CameraWorker(self.camera_2_index, self.target_fps, 320, 240, self.mock_mode, self.is_grayscale)
+                self.camera_worker_2 = CameraWorker(self.camera_2_index, self.target_fps, self.camera_width, self.camera_height, self.mock_mode, self.is_grayscale)
                 self.camera_worker_2.frame_ready.connect(self.cam_widget_2.update_frame)
                 self.camera_worker_2.fps_updated.connect(self.cam_widget_2.update_fps)
                 self.camera_worker_2.start()

@@ -52,6 +52,11 @@ except ImportError:
     def load_camera_roi_from_dir(_):
         return {"workspace": None, "wrist": None}
 
+try:
+    from dataset_utils import validate_lerobot_dataset
+except ImportError:
+    validate_lerobot_dataset = None
+
 
 # =============================================================================
 # 1. User Configuration & Hyperparameters (Adjust freely here)
@@ -1167,9 +1172,19 @@ class RobotTrainer:
         print(f"  • Output Directory:  {self.output_dir}")
         print("=" * 70 + "\n")
 
-        # 1. Dataset Verification
+        # 1. Dataset Verification & Structural Integrity Guard
         meta = self._validate_dataset()
         print(f"[DATASET] Loaded '{self.dataset_path.name}': {meta.total_episodes} episodes, {meta.total_frames} frames @ {meta.fps} FPS")
+
+        if validate_lerobot_dataset is not None:
+            integrity = validate_lerobot_dataset(self.dataset_path, check_data_files=True)
+            if not integrity.ok:
+                raise RuntimeError(
+                    f"Dataset integrity check FAILED for '{self.dataset_path.name}':\n"
+                    f"{integrity.summary()}\n"
+                    f"Run `python dataset_utils.py \"{self.dataset_path}\" --repair` to repair before training."
+                )
+            print(f"[INTEGRITY] ✔ Dataset structure verified: {integrity.summary()}")
 
         # 2. Policy Setup
         cfg, policy, (preprocessor, postprocessor) = self._build_policy_config(meta)
@@ -1203,30 +1218,115 @@ class RobotTrainer:
         total_samples = len(dataset)
         print(f"[DATASET] Ready with {total_samples} temporal-aligned samples.")
 
-        # 5. Train / Validation Split
-        indices = list(range(total_samples))
-        random.shuffle(indices)
-        num_val = int(total_samples * self.val_split_ratio) if self.val_split_ratio > 0 and total_samples > 10 else 0
+        # Fast tabular sanity check verifying action chunks are not abnormally masked (action_is_pad)
+        try:
+            reader = dataset._ensure_reader()
+            hf_ds = reader.hf_dataset
+            if reader.delta_indices is not None and len(hf_ds) > 0:
+                stride = max(1, len(hf_ds) // 200)
+                n_checked = 0
+                n_all_padded = 0
+                pad_sum = 0.0
+                for rel_i in range(0, len(hf_ds), stride):
+                    row = hf_ds[rel_i]
+                    _, pad_dict = reader._get_query_indices(int(row["index"]), int(row["episode_index"]))
+                    if "action_is_pad" in pad_dict:
+                        p_t = pad_dict["action_is_pad"]
+                        n_checked += 1
+                        n_all_padded += int(bool(p_t.all()))
+                        pad_sum += float(p_t.float().mean())
+                if n_checked > 0:
+                    all_pad_pct = 100.0 * n_all_padded / n_checked
+                    mean_pad_pct = 100.0 * pad_sum / n_checked
+                    print(
+                        f"[INTEGRITY] ✔ Action chunk padding check ({n_checked} samples): "
+                        f"mean_pad={mean_pad_pct:.1f}%, all_padded={all_pad_pct:.1f}%"
+                    )
+                    if all_pad_pct > 15.0:
+                        raise RuntimeError(
+                            f"Abnormal action chunk padding detected ({all_pad_pct:.1f}% of sampled frames have "
+                            f"ALL action steps masked to zero loss). Check episode index alignment before training."
+                        )
+        except RuntimeError:
+            raise
+        except Exception as check_err:
+            print(f"[INTEGRITY] Note: Skipped action padding spot-check ({check_err})")
 
+        # 5. Stratified Episode-Level Train / Validation Split + Thorough Shuffling
+        split_rng = random.Random(self.seed)
         val_dataset = None
-        if num_val > 0:
-            val_indices = indices[:num_val]
-            train_indices = indices[num_val:]
+        num_episodes = int(meta.total_episodes)
+        use_episode_split = (
+            self.val_split_ratio > 0
+            and num_episodes >= 5
+            and getattr(dataset.meta, "episodes", None) is not None
+            and len(dataset.meta.episodes) == num_episodes
+        )
+
+        if use_episode_split:
+            # Select ~val_split_ratio of episodes evenly across contiguous recording blocks
+            # so every position/block is represented in both train and validation, with zero
+            # frame leakage between train and val episodes.
+            num_val_eps = max(1, int(round(num_episodes * self.val_split_ratio)))
+            num_val_eps = min(num_val_eps, num_episodes - 1)
+            val_ep_set = set()
+            for b in range(num_val_eps):
+                lo = int(b * num_episodes / num_val_eps)
+                hi = max(lo + 1, int((b + 1) * num_episodes / num_val_eps))
+                val_ep_set.add(split_rng.randrange(lo, hi))
+
+            train_indices: List[int] = []
+            val_indices: List[int] = []
+            for ep_i in range(num_episodes):
+                ep_row = dataset.meta.episodes[ep_i]
+                f_start = int(ep_row["dataset_from_index"])
+                f_end = int(ep_row["dataset_to_index"])
+                ep_frames = list(range(f_start, min(f_end, total_samples)))
+                if ep_i in val_ep_set:
+                    val_indices.extend(ep_frames)
+                else:
+                    train_indices.extend(ep_frames)
+
+            # Shuffle BOTH train and val frame pools across all episodes.
+            # Shuffling val_indices ensures the 31-batch validation check samples evenly
+            # across ALL held-out episodes/blocks rather than only the first val episode.
+            split_rng.shuffle(train_indices)
+            split_rng.shuffle(val_indices)
             train_dataset = Subset(dataset, train_indices)
             val_dataset = Subset(dataset, val_indices)
-            print(f"[SPLIT] Train samples: {len(train_dataset)} | Validation samples: {len(val_dataset)}")
+            print(
+                f"[SPLIT] Stratified Episode Split: {num_episodes - len(val_ep_set)} train eps ({len(train_dataset):,} frames) "
+                f"| {len(val_ep_set)} held-out val eps ({len(val_dataset):,} frames, eps={sorted(val_ep_set)})"
+            )
         else:
-            train_dataset = dataset
-            print(f"[SPLIT] Using all {len(train_dataset)} samples for training.")
+            indices = list(range(total_samples))
+            split_rng.shuffle(indices)
+            num_val = int(total_samples * self.val_split_ratio) if self.val_split_ratio > 0 and total_samples > 10 else 0
+            if num_val > 0:
+                val_indices = indices[:num_val]
+                train_indices = indices[num_val:]
+                train_dataset = Subset(dataset, train_indices)
+                val_dataset = Subset(dataset, val_indices)
+                print(f"[SPLIT] Frame Split: Train samples: {len(train_dataset):,} | Validation samples: {len(val_dataset):,}")
+            else:
+                train_dataset = Subset(dataset, indices)
+                print(f"[SPLIT] Using all {len(train_dataset):,} shuffled samples for training.")
 
-        # 6. DataLoaders
+        # 6. DataLoaders (full random re-shuffling across all episodes every epoch)
+        dl_generator = torch.Generator()
+        dl_generator.manual_seed(self.seed)
         train_loader = DataLoader(
             train_dataset,
             batch_size=self.batch_size,
             shuffle=True,
+            generator=dl_generator,
             num_workers=self.num_workers,
             pin_memory=(self.device.type == "cuda"),
             drop_last=(len(train_dataset) > self.batch_size),
+        )
+        print(
+            f"[SHUFFLE] Full random frame shuffling active across all training episodes "
+            f"(batch_size={self.batch_size}, re-shuffled every epoch; val pool pre-shuffled across all val episodes)."
         )
 
         val_loader = None

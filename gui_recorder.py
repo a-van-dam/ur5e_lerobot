@@ -155,6 +155,10 @@ from camera_utils import (
     resolve_camera_indices,
 )
 from camera_focus_widget import CameraFocusBar
+from dataset_utils import (
+    delete_episode_from_dataset,
+    validate_lerobot_dataset,
+)
 
 # Default Configuration
 DEFAULT_ROBOT_IP = "192.168.1.102"
@@ -5206,6 +5210,23 @@ class UR5eRecorderStudio(QMainWindow):
         else:
             target_row = current_row
 
+        if self.is_recording:
+            QMessageBox.warning(
+                self,
+                "Recording in Progress",
+                "Please stop or cancel the active recording before deleting an episode.",
+            )
+            return
+
+        if hasattr(self, "episode_save_thread") and self.episode_save_thread and self.episode_save_thread.is_busy():
+            QMessageBox.warning(
+                self,
+                "Save in Progress",
+                "An episode is currently being encoded and saved to disk in the background.\n\n"
+                "Please wait a moment for all saves to finish before deleting.",
+            )
+            return
+
         item = self.list_episodes.item(target_row)
         if "[Encoding...]" in item.text():
             QMessageBox.warning(
@@ -5219,7 +5240,8 @@ class UR5eRecorderStudio(QMainWindow):
         confirm = QMessageBox.question(
             self,
             "Confirm Delete Episode",
-            f"Are you sure you want to permanently delete:\n\n<b>{item.text()}</b>\n\n(List position #{target_row + 1} of {total_items})?\n\nThis cannot be undone.",
+            f"Are you sure you want to permanently delete:\n\n<b>{item.text()}</b>\n\n(Episode index #{target_row:04d}, list position #{target_row + 1} of {total_items})?\n\n"
+            f"Its data, video files, and metadata will be removed and remaining episodes will be cleanly re-indexed.\nThis cannot be undone.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -5227,23 +5249,39 @@ class UR5eRecorderStudio(QMainWindow):
         if confirm != QMessageBox.StandardButton.Yes:
             return
 
-        # Remove item from UI
-        self.list_episodes.takeItem(target_row)
-
-        # Update metadata in info.json
         meta_info_file = self.dataset_root / "meta" / "info.json"
         if meta_info_file.exists():
             try:
-                import json
-                with open(meta_info_file, "r") as f:
-                    meta_data = json.load(f)
-                meta_data["total_episodes"] = max(0, meta_data.get("total_episodes", 1) - 1)
-                with open(meta_info_file, "w") as f:
-                    json.dump(meta_data, f, indent=2)
+                QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+                try:
+                    new_eps, new_frames = delete_episode_from_dataset(self.dataset_root, target_row)
+                finally:
+                    QApplication.restoreOverrideCursor()
+                print(
+                    f"[INFO] Deleted episode #{target_row:04d} from '{self.dataset_root.name}' and re-indexed dataset "
+                    f"({new_eps} episodes, {new_frames:,} frames remaining)."
+                )
             except Exception as e:
-                print(f"[WARNING] Could not update meta/info.json: {e}")
+                print(f"[ERROR] Failed to delete episode #{target_row:04d}: {e}")
+                QMessageBox.critical(
+                    self,
+                    "Delete Failed",
+                    f"Could not safely delete episode #{target_row:04d}:\n\n{e}\n\n"
+                    f"No files were modified.",
+                )
+                return
 
-        # Update manifest file if present
+            # Rescan so the GUI list reflects the exact re-indexed episodes on disk
+            self.rescan_dataset_directory()
+            self.status_bar.showMessage(
+                f"Episode #{target_row:04d} deleted & dataset re-indexed ({new_eps} episodes remaining).",
+                5000,
+            )
+            self.update_visualizer_command()
+            return
+
+        # Fallback for simulated / non-LeRobot local manifest directories
+        self.list_episodes.takeItem(target_row)
         records_file = self.dataset_root / "episodes_index.txt"
         if records_file.exists():
             lines = records_file.read_text().strip().splitlines()

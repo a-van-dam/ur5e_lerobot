@@ -312,8 +312,8 @@ class UR5eTrainerStudio(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("UR5e Policy Training Studio — LeRobot Imitation Learning")
-        self.resize(1300, 880)
-        self.setMinimumSize(1150, 750)
+        self.resize(1400, 900)
+        self.setMinimumSize(1200, 760)
 
         self.project_root = Path(__file__).resolve().parent
         self.datasets_dir = self.project_root / "datasets"
@@ -451,6 +451,50 @@ class UR5eTrainerStudio(QMainWindow):
                 color: #38bdf8;
                 border-bottom: 2px solid #38bdf8;
             }
+            QScrollArea {
+                background-color: #0f172a;
+                border: none;
+            }
+            QScrollArea > QWidget > QWidget {
+                background-color: #0f172a;
+            }
+            QWidget#tabScrollContent {
+                background-color: #0f172a;
+            }
+            QCheckBox {
+                color: #e2e8f0;
+                spacing: 7px;
+                background-color: transparent;
+            }
+            QCheckBox:disabled {
+                color: #64748b;
+            }
+            QCheckBox::indicator {
+                width: 15px;
+                height: 15px;
+                border-radius: 3px;
+                border: 1px solid #475569;
+                background-color: #1e293b;
+            }
+            QCheckBox::indicator:hover {
+                border-color: #38bdf8;
+            }
+            QCheckBox::indicator:checked {
+                background-color: #0284c7;
+                border-color: #38bdf8;
+            }
+            QCheckBox::indicator:disabled {
+                background-color: #0f172a;
+                border-color: #334155;
+            }
+            QSplitter::handle {
+                background-color: #1e293b;
+            }
+            QStatusBar {
+                background-color: #090d16;
+                color: #94a3b8;
+                border-top: 1px solid #1e293b;
+            }
             QProgressBar {
                 background-color: #1e293b;
                 border: 1px solid #334155;
@@ -476,6 +520,25 @@ class UR5eTrainerStudio(QMainWindow):
             QScrollBar::handle:vertical:hover {
                 background: #475569;
             }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0px;
+            }
+            QScrollBar:horizontal {
+                background: #0f172a;
+                height: 10px;
+                border: none;
+            }
+            QScrollBar::handle:horizontal {
+                background: #334155;
+                border-radius: 5px;
+                min-width: 20px;
+            }
+            QScrollBar::handle:horizontal:hover {
+                background: #475569;
+            }
+            QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
+                width: 0px;
+            }
         """)
 
     # -------------------------------------------------------------------------
@@ -494,6 +557,7 @@ class UR5eTrainerStudio(QMainWindow):
 
         # ─── LEFT COLUMN: Configuration Tabs & Controls ───
         left_container = QWidget()
+        left_container.setMinimumWidth(520)
         left_layout = QVBoxLayout(left_container)
         left_layout.setContentsMargins(0, 0, 0, 0)
         left_layout.setSpacing(10)
@@ -513,9 +577,10 @@ class UR5eTrainerStudio(QMainWindow):
 
         # Tabs for Configuration
         tabs = QTabWidget()
-        tabs.addTab(self.create_dataset_model_tab(), "1. Dataset & Model")
+        tabs.setUsesScrollButtons(False)
+        tabs.addTab(self.create_dataset_model_tab(), "1. Dataset && Model")
         tabs.addTab(self.create_hyperparameters_tab(), "2. Hyperparameters")
-        tabs.addTab(self.create_advanced_tab(), "3. Hardware & Tuning")
+        tabs.addTab(self.create_advanced_tab(), "3. Hardware && Tuning")
         left_layout.addWidget(tabs, stretch=1)
 
         splitter.addWidget(left_container)
@@ -585,14 +650,27 @@ class UR5eTrainerStudio(QMainWindow):
 
         splitter.addWidget(right_container)
 
-        # Splitter sizing ratio: 42% configuration, 58% dashboard/logs
-        splitter.setStretchFactor(0, 4)
-        splitter.setStretchFactor(1, 6)
+        # Splitter sizing ratio: generous left config pane (~560px) so all controls fit cleanly without clipping
+        splitter.setStretchFactor(0, 45)
+        splitter.setStretchFactor(1, 55)
+        splitter.setSizes([560, 810])
 
         # Status Bar
         self.status_bar = QStatusBar()
         self.setStatusBar(self.status_bar)
         self.status_bar.showMessage("Ready. Select dataset and click 'Start Training'.")
+
+    def _wrap_in_dark_scroll(self, content_widget: QWidget) -> QScrollArea:
+        content_widget.setObjectName("tabScrollContent")
+        content_widget.setStyleSheet("QWidget#tabScrollContent { background-color: #0f172a; }")
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setStyleSheet("QScrollArea { background-color: #0f172a; border: none; }")
+        scroll.viewport().setStyleSheet("background-color: #0f172a;")
+        scroll.setWidget(content_widget)
+        return scroll
 
     # -------------------------------------------------------------------------
     # Tab 1: Dataset & Model Identification
@@ -666,7 +744,7 @@ class UR5eTrainerStudio(QMainWindow):
         layout.addWidget(grp_policy)
 
         # 3. Model Naming & Output Destination
-        grp_naming = QGroupBox("TRAINED MODEL NAMING & DESTINATION")
+        grp_naming = QGroupBox("TRAINED MODEL NAMING && DESTINATION")
         name_layout = QVBoxLayout(grp_naming)
         name_layout.setSpacing(6)
 
@@ -740,7 +818,7 @@ class UR5eTrainerStudio(QMainWindow):
 
         layout.addWidget(grp_resume)
         layout.addStretch()
-        return widget
+        return self._wrap_in_dark_scroll(widget)
 
     # -------------------------------------------------------------------------
     # Tab 2: Core Optimization Hyperparameters
@@ -752,7 +830,7 @@ class UR5eTrainerStudio(QMainWindow):
         layout.setSpacing(12)
 
         # Training Steps & Batch Size
-        grp_steps = QGroupBox("OPTIMIZATION STEPS & BATCHING")
+        grp_steps = QGroupBox("OPTIMIZATION STEPS && BATCHING")
         grid_steps = QGridLayout(grp_steps)
         grid_steps.setSpacing(8)
 
@@ -785,7 +863,7 @@ class UR5eTrainerStudio(QMainWindow):
         layout.addWidget(grp_steps)
 
         # Learning Rates & Schedules
-        grp_lr = QGroupBox("LEARNING RATES & REGULARIZATION")
+        grp_lr = QGroupBox("LEARNING RATES && REGULARIZATION")
         grid_lr = QGridLayout(grp_lr)
         grid_lr.setSpacing(8)
 
@@ -828,7 +906,7 @@ class UR5eTrainerStudio(QMainWindow):
         layout.addWidget(grp_lr)
 
         # Checkpoint Frequencies & Augmentations
-        grp_freq = QGroupBox("CHECKPOINTS & EVALUATION")
+        grp_freq = QGroupBox("CHECKPOINTS && EVALUATION")
         grid_freq = QGridLayout(grp_freq)
         grid_freq.setSpacing(8)
 
@@ -873,34 +951,35 @@ class UR5eTrainerStudio(QMainWindow):
         layout_aug.addWidget(self.chk_aug_master)
 
         aug_sub_widget = QWidget()
-        grid_sub_aug = QGridLayout(aug_sub_widget)
+        aug_sub_widget.setStyleSheet("background-color: transparent;")
+        grid_sub_aug = QVBoxLayout(aug_sub_widget)
         grid_sub_aug.setContentsMargins(16, 2, 4, 4)
-        grid_sub_aug.setSpacing(8)
+        grid_sub_aug.setSpacing(6)
 
         self.chk_aug_rotation = QCheckBox("Random Rotation (±10°)")
         self.chk_aug_rotation.setToolTip("Applies random rotations up to ±10 degrees directly on GPU tensors to simulate camera tilt and robot vibration.")
         self.chk_aug_rotation.setChecked(AUG_ROTATION)
-        grid_sub_aug.addWidget(self.chk_aug_rotation, 0, 0)
+        grid_sub_aug.addWidget(self.chk_aug_rotation)
 
         self.chk_aug_translation = QCheckBox("Random Translation / Shifts (±8% X/Y)")
         self.chk_aug_translation.setToolTip("Applies subtle 2D translations (±8% along X and Y) with border padding to make policy robust against robot mounting shifts (DrQ-v2 / RAD standard).")
         self.chk_aug_translation.setChecked(AUG_TRANSLATION)
-        grid_sub_aug.addWidget(self.chk_aug_translation, 0, 1)
+        grid_sub_aug.addWidget(self.chk_aug_translation)
 
-        self.chk_aug_color = QCheckBox("Lighting & Color Jitter (Brightness/Contrast ±20%)")
+        self.chk_aug_color = QCheckBox("Lighting && Color Jitter (Brightness/Contrast ±20%)")
         self.chk_aug_color.setToolTip("Randomized brightness and contrast perturbations on GPU to prevent policy overfitting to ambient room lighting and shadows.")
         self.chk_aug_color.setChecked(AUG_COLOR)
-        grid_sub_aug.addWidget(self.chk_aug_color, 1, 0)
+        grid_sub_aug.addWidget(self.chk_aug_color)
 
         self.chk_aug_cutout = QCheckBox("Random Cutout / Occlusions (Dropout Patches)")
         self.chk_aug_cutout.setToolTip("Dropout random rectangular patches (5-15% area) to prevent policy relying on single visual landmarks and handle gripper/arm occlusions.")
         self.chk_aug_cutout.setChecked(AUG_CUTOUT)
-        grid_sub_aug.addWidget(self.chk_aug_cutout, 1, 1)
+        grid_sub_aug.addWidget(self.chk_aug_cutout)
 
         self.chk_aug_noise = QCheckBox("Sensor Noise / Gaussian Noise (Sensor Grain)")
         self.chk_aug_noise.setToolTip("Mild additive Gaussian noise and grain to simulate low-light sensor noise and sensor variation.")
         self.chk_aug_noise.setChecked(AUG_NOISE)
-        grid_sub_aug.addWidget(self.chk_aug_noise, 2, 0, 1, 2)
+        grid_sub_aug.addWidget(self.chk_aug_noise)
 
         layout_aug.addWidget(aug_sub_widget)
 
@@ -910,11 +989,7 @@ class UR5eTrainerStudio(QMainWindow):
         layout.addWidget(grp_aug)
         layout.addStretch()
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setWidget(widget)
-        return scroll
+        return self._wrap_in_dark_scroll(widget)
 
     # -------------------------------------------------------------------------
     # Tab 3: Hardware & Policy Tuning
@@ -926,7 +1001,7 @@ class UR5eTrainerStudio(QMainWindow):
         layout.setSpacing(12)
 
         # Hardware & DataLoader
-        grp_hw = QGroupBox("HARDWARE & EXECUTION ENGINE")
+        grp_hw = QGroupBox("HARDWARE && EXECUTION ENGINE")
         grid_hw = QGridLayout(grp_hw)
         grid_hw.setSpacing(8)
 
@@ -936,28 +1011,28 @@ class UR5eTrainerStudio(QMainWindow):
             gpu_name = torch.cuda.get_device_name(0)
             self.combo_device.addItem(f"CUDA:0 ({gpu_name})", "cuda")
         self.combo_device.addItem("CPU (Safe fallback)", "cpu")
-        grid_hw.addWidget(self.combo_device, 0, 1)
+        grid_hw.addWidget(self.combo_device, 0, 1, 1, 3)
 
-        grid_hw.addWidget(QLabel("DataLoader Workers:"), 0, 2)
+        grid_hw.addWidget(QLabel("DataLoader Workers:"), 1, 0)
         self.spin_workers = QSpinBox()
         self.spin_workers.setRange(0, 16)
         self.spin_workers.setValue(NUM_WORKERS)
-        grid_hw.addWidget(self.spin_workers, 0, 3)
+        grid_hw.addWidget(self.spin_workers, 1, 1)
 
-        grid_hw.addWidget(QLabel("Random Seed:"), 1, 0)
+        grid_hw.addWidget(QLabel("Random Seed:"), 1, 2)
         self.spin_seed = QSpinBox()
         self.spin_seed.setRange(0, 999999)
         self.spin_seed.setValue(SEED)
-        grid_hw.addWidget(self.spin_seed, 1, 1)
+        grid_hw.addWidget(self.spin_seed, 1, 3)
 
         layout.addWidget(grp_hw)
 
         # Policy Architecture Hyperparameters (Horizon & Interval Tuning)
-        grp_act = QGroupBox("POLICY HORIZON & TEMPORAL ENSEMBLING")
+        grp_act = QGroupBox("POLICY HORIZON && TEMPORAL ENSEMBLING")
         grid_act = QGridLayout(grp_act)
         grid_act.setSpacing(8)
 
-        grid_act.addWidget(QLabel("Chunk Size (Horizon Steps):"), 0, 0)
+        grid_act.addWidget(QLabel("Chunk Size (Horizon):"), 0, 0)
         self.spin_chunk_size = QSpinBox()
         self.spin_chunk_size.setRange(10, 300)
         self.spin_chunk_size.setValue(DEFAULT_CHUNK_SIZE)
@@ -965,7 +1040,7 @@ class UR5eTrainerStudio(QMainWindow):
         self.spin_chunk_size.valueChanged.connect(self.update_decision_interval)
         grid_act.addWidget(self.spin_chunk_size, 0, 1)
 
-        grid_act.addWidget(QLabel("Action Steps (Execution Chunk):"), 0, 2)
+        grid_act.addWidget(QLabel("Action Steps:"), 0, 2)
         self.spin_n_action_steps = QSpinBox()
         self.spin_n_action_steps.setRange(1, 100)
         self.spin_n_action_steps.setValue(15)
@@ -973,18 +1048,17 @@ class UR5eTrainerStudio(QMainWindow):
         self.spin_n_action_steps.valueChanged.connect(self.update_decision_interval)
         grid_act.addWidget(self.spin_n_action_steps, 0, 3)
 
-        self.chk_temporal_ensemble = QCheckBox("Enable Temporal Ensembling (Smooth 30 Hz Moving Average for ACT)")
+        self.chk_temporal_ensemble = QCheckBox("Enable Temporal Ensembling (Smooth 30 Hz Blend for ACT)")
         self.chk_temporal_ensemble.setChecked(True)
         self.chk_temporal_ensemble.setStyleSheet("font-weight: bold; color: #38bdf8;")
         self.chk_temporal_ensemble.setToolTip("ACT Algorithm 2: Continuously queries policy at 30 Hz and blends overlapping chunks via exponential decay weights w_i = exp(-m*i). Eliminates open-loop pauses and boundary jerks.")
         self.chk_temporal_ensemble.toggled.connect(self.on_temporal_ensemble_toggled)
         self.spin_n_action_steps.setEnabled(False)
-        grid_act.addWidget(self.chk_temporal_ensemble, 1, 0, 1, 2)
+        grid_act.addWidget(self.chk_temporal_ensemble, 1, 0, 1, 4)
 
-        te_box = QHBoxLayout()
         lbl_coeff = QLabel("Ensemble Coeff (m):")
-        lbl_coeff.setStyleSheet("color: #cbd5e1; font-size: 11px;")
-        te_box.addWidget(lbl_coeff)
+        lbl_coeff.setStyleSheet("color: #cbd5e1; font-size: 12px;")
+        grid_act.addWidget(lbl_coeff, 2, 0)
         self.spin_temporal_coeff = QDoubleSpinBox()
         self.spin_temporal_coeff.setRange(0.001, 0.200)
         self.spin_temporal_coeff.setSingleStep(0.005)
@@ -992,29 +1066,29 @@ class UR5eTrainerStudio(QMainWindow):
         self.spin_temporal_coeff.setDecimals(3)
         self.spin_temporal_coeff.setToolTip("Exponential weight decay coefficient (ACT default: 0.010). Lower values average more smoothly across time.")
         self.spin_temporal_coeff.valueChanged.connect(self.update_decision_interval)
-        te_box.addWidget(self.spin_temporal_coeff)
-        grid_act.addLayout(te_box, 1, 2, 1, 2)
+        grid_act.addWidget(self.spin_temporal_coeff, 2, 1)
 
-        grid_act.addWidget(QLabel("KL Divergence Weight:"), 2, 0)
+        grid_act.addWidget(QLabel("KL Weight:"), 3, 0)
         self.spin_kl_weight = QDoubleSpinBox()
         self.spin_kl_weight.setRange(0.1, 100.0)
         self.spin_kl_weight.setValue(10.0)
-        grid_act.addWidget(self.spin_kl_weight, 2, 1)
+        grid_act.addWidget(self.spin_kl_weight, 3, 1)
 
-        grid_act.addWidget(QLabel("Transformer Dropout:"), 2, 2)
+        grid_act.addWidget(QLabel("Dropout:"), 3, 2)
         self.spin_dropout = QDoubleSpinBox()
         self.spin_dropout.setRange(0.0, 0.5)
         self.spin_dropout.setSingleStep(0.05)
         self.spin_dropout.setValue(0.1)
-        grid_act.addWidget(self.spin_dropout, 2, 3)
+        grid_act.addWidget(self.spin_dropout, 3, 3)
 
         self.lbl_decision_interval = QLabel("Replanning Mode: Temporal Ensembling (m=0.010, 30 Hz Continuous Smooth Blend)")
         self.lbl_decision_interval.setStyleSheet("color: #38bdf8; font-family: monospace; font-weight: bold; font-size: 11px; padding: 4px;")
-        grid_act.addWidget(self.lbl_decision_interval, 3, 0, 1, 4)
+        self.lbl_decision_interval.setWordWrap(True)
+        grid_act.addWidget(self.lbl_decision_interval, 4, 0, 1, 4)
 
         layout.addWidget(grp_act)
         layout.addStretch()
-        return widget
+        return self._wrap_in_dark_scroll(widget)
 
     # -------------------------------------------------------------------------
     # Top Action Bar

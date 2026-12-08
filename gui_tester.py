@@ -145,6 +145,7 @@ DEFAULT_CAMERA_INDEX = 4         # Fallback preference; auto-resolved to connect
 DEFAULT_CAMERA_2_INDEX = 6       # Fallback preference; auto-resolved to connected cameras at startup
 DEFAULT_FPS = 30
 DEFAULT_TRAIN_DIR = Path(__file__).resolve().parent / "outputs" / "train"
+DEFAULT_EXPERIMENTS_DIR = Path(__file__).resolve().parent / "outputs" / "experiments"
 
 UR5E_JOINTS = [
     "shoulder_pan",
@@ -194,25 +195,50 @@ except ImportError:
 # Camera discovery is provided by camera_utils.detect_available_cameras
 
 
+def _collect_run_checkpoints(run_dir: Path, display_prefix: str) -> List[Tuple[str, Path]]:
+    """Collect best_checkpoint, final checkpoint, and periodic step snapshots from a single run folder."""
+    found: List[Tuple[str, Path]] = []
+    best_ckpt = run_dir / "best_checkpoint"
+    if best_ckpt.exists() and (best_ckpt / "config.json").exists():
+        found.append((f"{display_prefix} [BEST VAL]", best_ckpt))
+    ckpt = run_dir / "checkpoint"
+    if ckpt.exists() and (ckpt / "config.json").exists():
+        found.append((f"{display_prefix} [FINAL]", ckpt))
+    elif (run_dir / "config.json").exists():
+        found.append((display_prefix, run_dir))
+    steps_dir = run_dir / "checkpoints"
+    if steps_dir.exists() and steps_dir.is_dir():
+        for step_sub in sorted(steps_dir.iterdir()):
+            if step_sub.is_dir() and (step_sub / "config.json").exists():
+                found.append((f"{display_prefix}/{step_sub.name}", step_sub))
+    return found
+
+
 def scan_available_checkpoints() -> List[Tuple[str, Path]]:
-    """Scans outputs/train/ for available model checkpoints (best, latest, and periodic step snapshots)."""
-    checkpoints = []
+    """
+    Scans BOTH outputs/train/ and outputs/experiments/<study>/runs/ for available
+    model checkpoints (best_checkpoint, final checkpoint, and periodic step snapshots).
+    """
+    checkpoints: List[Tuple[str, Path]] = []
     if DEFAULT_TRAIN_DIR.exists():
         for proj in sorted(DEFAULT_TRAIN_DIR.iterdir()):
             if proj.is_dir():
-                best_ckpt = proj / "best_checkpoint"
-                if best_ckpt.exists() and (best_ckpt / "config.json").exists():
-                    checkpoints.append((f"{proj.name} [BEST VAL]", best_ckpt))
-                ckpt = proj / "checkpoint"
-                if ckpt.exists() and (ckpt / "config.json").exists():
-                    checkpoints.append((proj.name, ckpt))
-                elif (proj / "config.json").exists():
-                    checkpoints.append((proj.name, proj))
-                steps_dir = proj / "checkpoints"
-                if steps_dir.exists() and steps_dir.is_dir():
-                    for step_sub in sorted(steps_dir.iterdir()):
-                        if step_sub.is_dir() and (step_sub / "config.json").exists():
-                            checkpoints.append((f"{proj.name}/{step_sub.name}", step_sub))
+                checkpoints.extend(_collect_run_checkpoints(proj, proj.name))
+
+    if DEFAULT_EXPERIMENTS_DIR.exists():
+        for study in sorted(DEFAULT_EXPERIMENTS_DIR.iterdir()):
+            if not study.is_dir():
+                continue
+            runs_dir = study / "runs"
+            if runs_dir.exists() and runs_dir.is_dir():
+                for run_dir in sorted(runs_dir.iterdir()):
+                    if run_dir.is_dir():
+                        checkpoints.extend(_collect_run_checkpoints(run_dir, f"[EXP:{study.name}] {run_dir.name}"))
+            else:
+                # Also support direct run subfolders inside study dir
+                for sub in sorted(study.iterdir()):
+                    if sub.is_dir() and ((sub / "best_checkpoint").exists() or (sub / "checkpoint").exists() or (sub / "config.json").exists()):
+                        checkpoints.extend(_collect_run_checkpoints(sub, f"[EXP:{study.name}] {sub.name}"))
     return checkpoints
 
 
@@ -2649,11 +2675,17 @@ class UR5ePolicyTesterStudio(QMainWindow):
         self.combo_checkpoints.clear()
         detected = scan_available_checkpoints()
         for name, path in detected:
-            self.combo_checkpoints.addItem(f"{name} ({path.parent.name})", str(path))
+            self.combo_checkpoints.addItem(name, str(path))
         self.combo_checkpoints.blockSignals(False)
 
     def on_browse_model_folder(self):
-        start_dir = str(DEFAULT_TRAIN_DIR) if DEFAULT_TRAIN_DIR.exists() else str(Path.cwd())
+        outputs_root = DEFAULT_TRAIN_DIR.parent
+        if outputs_root.exists():
+            start_dir = str(outputs_root)
+        elif DEFAULT_TRAIN_DIR.exists():
+            start_dir = str(DEFAULT_TRAIN_DIR)
+        else:
+            start_dir = str(Path.cwd())
         chosen_dir = QFileDialog.getExistingDirectory(
             self,
             "Select Trained Policy Checkpoint Directory",

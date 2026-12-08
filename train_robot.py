@@ -843,6 +843,11 @@ class RobotTrainer:
         dropout: Optional[float] = None,
         grayscale: Optional[bool] = None,
         temporal_ensemble_coeff: Optional[float] = TEMPORAL_ENSEMBLE_COEFF,
+        train_episode_indices: Optional[List[int]] = None,
+        val_episode_indices: Optional[List[int]] = None,
+        subset_only_stats: bool = False,
+        checkpoint_milestones: Optional[List[int]] = None,
+        experiment_metadata: Optional[Dict[str, Any]] = None,
     ):
         if not LEROBOT_AVAILABLE:
             raise RuntimeError(f"LeRobot could not be loaded in this Python environment: {LEROBOT_IMPORT_ERROR}")
@@ -910,10 +915,25 @@ class RobotTrainer:
                 except Exception:
                     pass
 
+        # Explicit episode splits & benchmark experiment metadata (optional)
+        self.train_episode_indices: Optional[List[int]] = (
+            sorted(set(int(e) for e in train_episode_indices)) if train_episode_indices is not None else None
+        )
+        self.val_episode_indices: Optional[List[int]] = (
+            sorted(set(int(e) for e in val_episode_indices)) if val_episode_indices is not None else None
+        )
+        self.subset_only_stats: bool = bool(subset_only_stats)
+        self.checkpoint_milestones: set[int] = set(int(s) for s in (checkpoint_milestones or []) if int(s) > 0)
+        self.experiment_metadata: Dict[str, Any] = dict(experiment_metadata) if experiment_metadata else {}
+
         # History tracking
         self.history_steps: List[int] = []
         self.history_train_loss: List[float] = []
         self.history_val_loss: List[Tuple[int, float]] = []
+        self.best_val_step: Optional[int] = None
+        self.best_val_metrics: Dict[str, Optional[float]] = {}
+        self.latest_val_metrics: Dict[str, Optional[float]] = {}
+        self.saved_checkpoints: List[Dict[str, Any]] = []
 
     def abort(self):
         """Signals the training loop to safely stop early."""
@@ -1012,8 +1032,42 @@ class RobotTrainer:
                 f"Unsupported policy '{self.policy_name}'. Choose from: {AVAILABLE_POLICIES}"
             )
 
-        preprocessor, postprocessor = make_pre_post_processors(cfg, dataset_stats=meta.stats)
+        stats_for_norm = meta.stats
+        if self.subset_only_stats and self.train_episode_indices is not None:
+            subset_stats = self._compute_subset_stats(self.train_episode_indices)
+            if subset_stats is not None:
+                stats_for_norm = subset_stats
+                print(
+                    f"[STATS] Computed normalization stats strictly from the {len(self.train_episode_indices)} "
+                    f"active training episodes (zero leakage from ignored/val episodes)."
+                )
+
+        preprocessor, postprocessor = make_pre_post_processors(cfg, dataset_stats=stats_for_norm)
         return cfg, policy, (preprocessor, postprocessor)
+
+    def _compute_subset_stats(self, episode_indices: List[int]) -> Optional[Dict[str, Dict[str, np.ndarray]]]:
+        """Recompute dataset normalization stats strictly from the specified episode indices."""
+        try:
+            import pyarrow.parquet as pq
+            from dataset_utils import _extract_episode_stats_dict, _aggregate_episode_stats_list
+
+            ep_files = sorted((self.dataset_path / "meta" / "episodes").rglob("*.parquet"))
+            ep_set = set(int(e) for e in episode_indices)
+            ep_stats_list = []
+            for p in ep_files:
+                for row in pq.read_table(p).to_pylist():
+                    if int(row["episode_index"]) in ep_set:
+                        ep_stats_list.append(_extract_episode_stats_dict(row))
+            if not ep_stats_list:
+                return None
+            agg_json = _aggregate_episode_stats_list(ep_stats_list)
+            return {
+                feat: {k: np.asarray(v, dtype=np.int64 if k == "count" else np.float64) for k, v in st.items()}
+                for feat, st in agg_json.items()
+            }
+        except Exception as err:
+            print(f"[STATS] Warning: Falling back to full dataset meta.stats ({err})")
+            return None
 
     def _build_optimizer(self, policy: nn.Module) -> torch.optim.Optimizer:
         """Instantiates the selected PyTorch optimizer with differential learning rates."""
@@ -1058,6 +1112,7 @@ class RobotTrainer:
         postprocessor: Any,
         step: int,
         val_loss: Optional[float] = None,
+        extra_metrics: Optional[Dict[str, Any]] = None,
     ):
         """Writes model weights, processors, and training_info.json into target_dir."""
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -1083,6 +1138,7 @@ class RobotTrainer:
             "camera_roi": self.camera_roi,
             "val_loss": val_loss,
             "best_val_loss": None if not math.isfinite(self.best_val_loss) else self.best_val_loss,
+            "best_val_step": self.best_val_step,
             "grayscale": self.is_grayscale,
             "image_mode": "gs" if self.is_grayscale else "col",
             "image_channels": 1 if self.is_grayscale else 3,
@@ -1096,6 +1152,10 @@ class RobotTrainer:
             },
             "updated_at": datetime.datetime.now().isoformat(),
         }
+        if extra_metrics:
+            info_dict["metrics"] = extra_metrics
+        if self.experiment_metadata:
+            info_dict["experiment"] = self.experiment_metadata
         with open(target_dir / "training_info.json", "w") as f:
             json.dump(info_dict, f, indent=2)
 
@@ -1105,12 +1165,27 @@ class RobotTrainer:
         in checkpoints/step_XXXXXX/ so the best generalization checkpoint can be chosen later.
         """
         latest_v_loss = self.history_val_loss[-1][1] if self.history_val_loss else None
+        snap_metrics = dict(self.latest_val_metrics) if self.latest_val_metrics else None
         print(f"\n[CHECKPOINT] Saving policy weights to: {self.checkpoint_dir} (Step {step})")
-        self._write_checkpoint_to_dir(self.checkpoint_dir, policy, preprocessor, postprocessor, step, val_loss=latest_v_loss)
+        self._write_checkpoint_to_dir(
+            self.checkpoint_dir, policy, preprocessor, postprocessor, step,
+            val_loss=latest_v_loss, extra_metrics=snap_metrics,
+        )
 
         if save_periodic:
             step_dir = self.periodic_checkpoints_dir / f"step_{step:06d}"
-            self._write_checkpoint_to_dir(step_dir, policy, preprocessor, postprocessor, step, val_loss=latest_v_loss)
+            self._write_checkpoint_to_dir(
+                step_dir, policy, preprocessor, postprocessor, step,
+                val_loss=latest_v_loss, extra_metrics=snap_metrics,
+            )
+            self.saved_checkpoints.append({
+                "kind": f"step_{step:06d}",
+                "step": step,
+                "path": str(step_dir),
+                "val_loss": latest_v_loss,
+                "val_joint_mae_deg": (snap_metrics or {}).get("val_joint_mae_deg"),
+                "val_gripper_mae_mm": (snap_metrics or {}).get("val_gripper_mae_mm"),
+            })
             print(f"[CHECKPOINT] Saved periodic snapshot: {step_dir}")
 
         # Update visual loss curve plot
@@ -1252,65 +1327,105 @@ class RobotTrainer:
         except Exception as check_err:
             print(f"[INTEGRITY] Note: Skipped action padding spot-check ({check_err})")
 
-        # 5. Stratified Episode-Level Train / Validation Split + Thorough Shuffling
+        # 5. Episode-Level Train / Validation Split (Explicit Subset or Stratified Auto-Split) + Thorough Shuffling
         split_rng = random.Random(self.seed)
         val_dataset = None
         num_episodes = int(meta.total_episodes)
-        use_episode_split = (
-            self.val_split_ratio > 0
-            and num_episodes >= 5
-            and getattr(dataset.meta, "episodes", None) is not None
-            and len(dataset.meta.episodes) == num_episodes
-        )
+        n_train_episodes = num_episodes
+        n_val_episodes = 0
 
-        if use_episode_split:
-            # Select ~val_split_ratio of episodes evenly across contiguous recording blocks
-            # so every position/block is represented in both train and validation, with zero
-            # frame leakage between train and val episodes.
-            num_val_eps = max(1, int(round(num_episodes * self.val_split_ratio)))
-            num_val_eps = min(num_val_eps, num_episodes - 1)
-            val_ep_set = set()
-            for b in range(num_val_eps):
-                lo = int(b * num_episodes / num_val_eps)
-                hi = max(lo + 1, int((b + 1) * num_episodes / num_val_eps))
-                val_ep_set.add(split_rng.randrange(lo, hi))
+        if self.train_episode_indices is not None:
+            train_ep_set = set(e for e in self.train_episode_indices if 0 <= e < num_episodes)
+            val_ep_set = set(e for e in (self.val_episode_indices or []) if 0 <= e < num_episodes)
+            overlap = train_ep_set & val_ep_set
+            if overlap:
+                raise ValueError(f"Train/val episode overlap detected: {sorted(overlap)}")
+            if not train_ep_set:
+                raise ValueError("train_episode_indices is empty after bounds filtering.")
 
             train_indices: List[int] = []
             val_indices: List[int] = []
-            for ep_i in range(num_episodes):
+            for ep_i in sorted(train_ep_set):
                 ep_row = dataset.meta.episodes[ep_i]
                 f_start = int(ep_row["dataset_from_index"])
                 f_end = int(ep_row["dataset_to_index"])
-                ep_frames = list(range(f_start, min(f_end, total_samples)))
-                if ep_i in val_ep_set:
-                    val_indices.extend(ep_frames)
-                else:
-                    train_indices.extend(ep_frames)
+                train_indices.extend(range(f_start, min(f_end, total_samples)))
+            for ep_i in sorted(val_ep_set):
+                ep_row = dataset.meta.episodes[ep_i]
+                f_start = int(ep_row["dataset_from_index"])
+                f_end = int(ep_row["dataset_to_index"])
+                val_indices.extend(range(f_start, min(f_end, total_samples)))
 
-            # Shuffle BOTH train and val frame pools across all episodes.
-            # Shuffling val_indices ensures the 31-batch validation check samples evenly
-            # across ALL held-out episodes/blocks rather than only the first val episode.
             split_rng.shuffle(train_indices)
             split_rng.shuffle(val_indices)
             train_dataset = Subset(dataset, train_indices)
-            val_dataset = Subset(dataset, val_indices)
+            val_dataset = Subset(dataset, val_indices) if val_indices else None
+            n_train_episodes = len(train_ep_set)
+            n_val_episodes = len(val_ep_set)
+            n_ignored = num_episodes - n_train_episodes - n_val_episodes
             print(
-                f"[SPLIT] Stratified Episode Split: {num_episodes - len(val_ep_set)} train eps ({len(train_dataset):,} frames) "
-                f"| {len(val_ep_set)} held-out val eps ({len(val_dataset):,} frames, eps={sorted(val_ep_set)})"
+                f"[SPLIT] Explicit Benchmark Split: {n_train_episodes} train eps ({len(train_dataset):,} frames) "
+                f"| {n_val_episodes} held-out val eps ({len(val_indices):,} frames) "
+                f"| {n_ignored} ignored eps"
             )
         else:
-            indices = list(range(total_samples))
-            split_rng.shuffle(indices)
-            num_val = int(total_samples * self.val_split_ratio) if self.val_split_ratio > 0 and total_samples > 10 else 0
-            if num_val > 0:
-                val_indices = indices[:num_val]
-                train_indices = indices[num_val:]
+            use_episode_split = (
+                self.val_split_ratio > 0
+                and num_episodes >= 5
+                and getattr(dataset.meta, "episodes", None) is not None
+                and len(dataset.meta.episodes) == num_episodes
+            )
+
+            if use_episode_split:
+                # Select ~val_split_ratio of episodes evenly across contiguous recording blocks
+                # so every position/block is represented in both train and validation, with zero
+                # frame leakage between train and val episodes.
+                num_val_eps = max(1, int(round(num_episodes * self.val_split_ratio)))
+                num_val_eps = min(num_val_eps, num_episodes - 1)
+                val_ep_set = set()
+                for b in range(num_val_eps):
+                    lo = int(b * num_episodes / num_val_eps)
+                    hi = max(lo + 1, int((b + 1) * num_episodes / num_val_eps))
+                    val_ep_set.add(split_rng.randrange(lo, hi))
+
+                train_indices = []
+                val_indices = []
+                for ep_i in range(num_episodes):
+                    ep_row = dataset.meta.episodes[ep_i]
+                    f_start = int(ep_row["dataset_from_index"])
+                    f_end = int(ep_row["dataset_to_index"])
+                    ep_frames = list(range(f_start, min(f_end, total_samples)))
+                    if ep_i in val_ep_set:
+                        val_indices.extend(ep_frames)
+                    else:
+                        train_indices.extend(ep_frames)
+
+                # Shuffle BOTH train and val frame pools across all episodes.
+                # Shuffling val_indices ensures the 31-batch validation check samples evenly
+                # across ALL held-out episodes/blocks rather than only the first val episode.
+                split_rng.shuffle(train_indices)
+                split_rng.shuffle(val_indices)
                 train_dataset = Subset(dataset, train_indices)
                 val_dataset = Subset(dataset, val_indices)
-                print(f"[SPLIT] Frame Split: Train samples: {len(train_dataset):,} | Validation samples: {len(val_dataset):,}")
+                n_train_episodes = num_episodes - len(val_ep_set)
+                n_val_episodes = len(val_ep_set)
+                print(
+                    f"[SPLIT] Stratified Episode Split: {n_train_episodes} train eps ({len(train_dataset):,} frames) "
+                    f"| {n_val_episodes} held-out val eps ({len(val_dataset):,} frames, eps={sorted(val_ep_set)})"
+                )
             else:
-                train_dataset = Subset(dataset, indices)
-                print(f"[SPLIT] Using all {len(train_dataset):,} shuffled samples for training.")
+                indices = list(range(total_samples))
+                split_rng.shuffle(indices)
+                num_val = int(total_samples * self.val_split_ratio) if self.val_split_ratio > 0 and total_samples > 10 else 0
+                if num_val > 0:
+                    val_indices = indices[:num_val]
+                    train_indices = indices[num_val:]
+                    train_dataset = Subset(dataset, train_indices)
+                    val_dataset = Subset(dataset, val_indices)
+                    print(f"[SPLIT] Frame Split: Train samples: {len(train_dataset):,} | Validation samples: {len(val_dataset):,}")
+                else:
+                    train_dataset = Subset(dataset, indices)
+                    print(f"[SPLIT] Using all {len(train_dataset):,} shuffled samples for training.")
 
         # 6. DataLoaders (full random re-shuffling across all episodes every epoch)
         dl_generator = torch.Generator()
@@ -1394,7 +1509,26 @@ class RobotTrainer:
         if csv_mode == "w":
             with open(self.log_csv_file, "w", newline="") as f:
                 writer = csv.writer(f)
-                writer.writerow(["step", "train_loss", "val_loss", "learning_rate", "elapsed_sec", "steps_per_sec"])
+                writer.writerow([
+                    "step",
+                    "train_loss",
+                    "val_loss",
+                    "learning_rate",
+                    "elapsed_sec",
+                    "steps_per_sec",
+                    "val_l1",
+                    "val_kl",
+                    "val_joint_mae_deg",
+                    "val_gripper_mae_mm",
+                    "epochs_seen",
+                    "peak_vram_gb",
+                ])
+
+        if self.device.type == "cuda" and torch.cuda.is_available():
+            try:
+                torch.cuda.reset_peak_memory_stats(self.device)
+            except Exception:
+                pass
 
         # 9. Main Optimization Loop
         print("\n[TRAIN] >>> Commencing Optimization Steps <<<")
@@ -1403,6 +1537,9 @@ class RobotTrainer:
         log_window_steps = 0
         step_start_time = time.time()
         train_iter = iter(train_loader)
+        n_train_samples = max(1, len(train_dataset))
+        last_train_loss: Optional[float] = None
+        last_val_loss: Optional[float] = None
 
         while step < self.training_steps and not self.is_aborted:
             step += 1
@@ -1464,14 +1601,39 @@ class RobotTrainer:
             running_loss += loss_val
             log_window_steps += 1
 
-            # Periodic Validation Check
+            # Periodic Validation Check (also evaluated on milestone/checkpoint steps so snapshots carry fresh metrics)
+            should_save_periodic = (
+                (self.save_checkpoint_freq > 0 and step % self.save_checkpoint_freq == 0)
+                or (step in self.checkpoint_milestones)
+                or (step == self.training_steps)
+            )
+            should_eval = val_loader is not None and (
+                (self.eval_freq > 0 and step % self.eval_freq == 0)
+                or step == self.training_steps
+                or step in self.checkpoint_milestones
+            )
+
             val_loss_scalar: Optional[float] = None
-            if val_loader is not None and (step % self.eval_freq == 0 or step == self.training_steps):
+            val_l1_scalar: Optional[float] = None
+            val_kl_scalar: Optional[float] = None
+            val_joint_mae_deg: Optional[float] = None
+            val_gripper_mae_mm: Optional[float] = None
+
+            if should_eval:
                 policy.eval()
                 val_losses = []
+                val_l1s = []
+                val_kls = []
+                joint_abs_sum = 0.0
+                joint_abs_count = 0
+                grip_abs_sum = 0.0
+                grip_abs_count = 0
+
                 with torch.no_grad():
-                    for v_idx, v_batch in enumerate(val_loader):
-                        v_batch = preprocessor(v_batch)
+                    for v_idx, v_batch_raw in enumerate(val_loader):
+                        raw_gt_action = v_batch_raw.get("action")
+                        raw_pad = v_batch_raw.get("action_is_pad")
+                        v_batch = preprocessor(v_batch_raw)
                         v_batch = {k: v.to(self.device, non_blocking=True) if isinstance(v, torch.Tensor) else v for k, v in v_batch.items()}
                         if self.is_grayscale:
                             for k in v_batch:
@@ -1481,15 +1643,70 @@ class RobotTrainer:
                                         v_batch[k] = lum.repeat(1, 3, 1, 1)
                                     elif v_batch[k].shape[1] == 1:
                                         v_batch[k] = v_batch[k].repeat(1, 3, 1, 1)
-                        v_loss, _ = policy.forward(v_batch)
+                        v_loss, v_loss_dict = policy.forward(v_batch)
                         val_losses.append(v_loss.item())
-                        if v_idx >= 30:  # Evaluate up to 30 batches for rapid, non-blocking evaluation
+                        if isinstance(v_loss_dict, dict):
+                            if "l1_loss" in v_loss_dict:
+                                val_l1s.append(float(v_loss_dict["l1_loss"]))
+                            if "kld_loss" in v_loss_dict:
+                                val_kls.append(float(v_loss_dict["kld_loss"]))
+                            elif "kl_loss" in v_loss_dict:
+                                val_kls.append(float(v_loss_dict["kl_loss"]))
+
+                        # Deployment-mode (z=0) action chunk MAE on first 8 shuffled val batches (~128 samples)
+                        if v_idx < 8 and raw_gt_action is not None and hasattr(policy, "predict_action_chunk"):
+                            try:
+                                pred_norm = policy.predict_action_chunk(v_batch)  # [B, T, D]
+                                if pred_norm.ndim == 3:
+                                    b_sz, t_len, d_dim = pred_norm.shape
+                                    pred_unnorm = postprocessor(pred_norm.reshape(b_sz * t_len, d_dim)).reshape(b_sz, t_len, d_dim)
+                                    gt_t = raw_gt_action.to(pred_unnorm.device, dtype=pred_unnorm.dtype)
+                                    t_cmp = min(pred_unnorm.shape[1], gt_t.shape[1])
+                                    diff = (pred_unnorm[:, :t_cmp, :] - gt_t[:, :t_cmp, :]).abs()
+                                    if raw_pad is not None:
+                                        valid = (~raw_pad[:, :t_cmp].to(diff.device)).unsqueeze(-1)
+                                    else:
+                                        valid = torch.ones((b_sz, t_cmp, 1), dtype=torch.bool, device=diff.device)
+                                    j_dims = min(6, d_dim)
+                                    j_valid = valid.expand(-1, -1, j_dims)
+                                    n_j = int(j_valid.sum().item())
+                                    if n_j > 0:
+                                        joint_abs_sum += float((diff[:, :, :j_dims] * j_valid).sum().item()) * (180.0 / math.pi)
+                                        joint_abs_count += n_j
+                                    if d_dim >= 7:
+                                        g_valid = valid.squeeze(-1)
+                                        n_g = int(g_valid.sum().item())
+                                        if n_g > 0:
+                                            grip_abs_sum += float((diff[:, :, 6] * g_valid).sum().item())
+                                            grip_abs_count += n_g
+                            except Exception:
+                                pass
+
+                        if v_idx >= 30:  # Evaluate up to 31 batches (~496 shuffled samples across all val episodes)
                             break
+
                 if val_losses:
                     val_loss_scalar = float(np.mean(val_losses))
+                    last_val_loss = val_loss_scalar
+                    val_l1_scalar = float(np.mean(val_l1s)) if val_l1s else None
+                    val_kl_scalar = float(np.mean(val_kls)) if val_kls else None
+                    val_joint_mae_deg = (joint_abs_sum / joint_abs_count) if joint_abs_count > 0 else None
+                    val_gripper_mae_mm = (grip_abs_sum / grip_abs_count) if grip_abs_count > 0 else None
+                    epochs_now = (step * self.batch_size) / n_train_samples
+
+                    self.latest_val_metrics = {
+                        "val_loss": val_loss_scalar,
+                        "val_l1": val_l1_scalar,
+                        "val_kl": val_kl_scalar,
+                        "val_joint_mae_deg": val_joint_mae_deg,
+                        "val_gripper_mae_mm": val_gripper_mae_mm,
+                        "epochs_seen": epochs_now,
+                    }
                     self.history_val_loss.append((step, val_loss_scalar))
                     if val_loss_scalar < self.best_val_loss:
                         self.best_val_loss = val_loss_scalar
+                        self.best_val_step = step
+                        self.best_val_metrics = dict(self.latest_val_metrics)
                         self._write_checkpoint_to_dir(
                             self.best_checkpoint_dir,
                             policy,
@@ -1497,13 +1714,16 @@ class RobotTrainer:
                             postprocessor,
                             step,
                             val_loss=val_loss_scalar,
+                            extra_metrics=self.best_val_metrics,
                         )
-                        print(f"[CHECKPOINT] ★ New Best Val Loss ({val_loss_scalar:.5f} at Step {step}) -> Saved {self.best_checkpoint_dir}")
+                        mae_str = f", joint_MAE={val_joint_mae_deg:.2f}°" if val_joint_mae_deg is not None else ""
+                        print(f"[CHECKPOINT] ★ New Best Val Loss ({val_loss_scalar:.5f}{mae_str} at Step {step}) -> Saved {self.best_checkpoint_dir}")
                 policy.train()
 
             # Logging & Progress Display
-            if step % self.log_freq == 0 or step == self.training_steps:
+            if step % self.log_freq == 0 or step == self.training_steps or val_loss_scalar is not None:
                 avg_train_loss = running_loss / max(1, log_window_steps)
+                last_train_loss = avg_train_loss
                 self.history_steps.append(step)
                 self.history_train_loss.append(avg_train_loss)
 
@@ -1514,6 +1734,12 @@ class RobotTrainer:
                 eta_sec = remaining_steps / max(1e-5, steps_per_sec)
                 eta_str = str(datetime.timedelta(seconds=int(eta_sec)))
                 current_lr = optimizer.param_groups[0]["lr"]
+                epochs_seen = (step * self.batch_size) / n_train_samples
+                peak_vram_gb = (
+                    torch.cuda.max_memory_allocated(self.device) / (1024 ** 3)
+                    if (self.device.type == "cuda" and torch.cuda.is_available())
+                    else 0.0
+                )
 
                 # Write to CSV log
                 with open(self.log_csv_file, "a", newline="") as f:
@@ -1525,10 +1751,18 @@ class RobotTrainer:
                         f"{current_lr:.6e}",
                         f"{elapsed:.1f}",
                         f"{steps_per_sec:.2f}",
+                        f"{val_l1_scalar:.5f}" if val_l1_scalar is not None else "",
+                        f"{val_kl_scalar:.5f}" if val_kl_scalar is not None else "",
+                        f"{val_joint_mae_deg:.3f}" if val_joint_mae_deg is not None else "",
+                        f"{val_gripper_mae_mm:.3f}" if val_gripper_mae_mm is not None else "",
+                        f"{epochs_seen:.3f}",
+                        f"{peak_vram_gb:.2f}",
                     ])
 
                 # Console line
                 val_text = f" | val_loss: {val_loss_scalar:.4f}" if val_loss_scalar is not None else ""
+                if val_joint_mae_deg is not None:
+                    val_text += f" (MAE: {val_joint_mae_deg:.2f}°)"
                 print(
                     f"[Step {step:5d}/{self.training_steps}] "
                     f"train_loss: {avg_train_loss:.4f}{val_text} | "
@@ -1543,6 +1777,12 @@ class RobotTrainer:
                         "total_steps": self.training_steps,
                         "train_loss": avg_train_loss,
                         "val_loss": val_loss_scalar,
+                        "val_l1": val_l1_scalar,
+                        "val_kl": val_kl_scalar,
+                        "val_joint_mae_deg": val_joint_mae_deg,
+                        "val_gripper_mae_mm": val_gripper_mae_mm,
+                        "epochs_seen": epochs_seen,
+                        "peak_vram_gb": peak_vram_gb,
                         "steps_per_sec": steps_per_sec,
                         "eta_sec": eta_sec,
                     })
@@ -1551,17 +1791,25 @@ class RobotTrainer:
                 log_window_steps = 0
                 step_start_time = time.time()
 
-            # In-Place Periodic Checkpointing
-            if step % self.save_checkpoint_freq == 0 or step == self.training_steps:
+            # In-Place Periodic & Milestone Checkpointing
+            if should_save_periodic:
                 self._save_checkpoint(policy, preprocessor, postprocessor, step)
 
         total_time = time.time() - start_time
         status = "ABORTED" if self.is_aborted else "COMPLETED"
+        peak_vram_gb = (
+            torch.cuda.max_memory_allocated(self.device) / (1024 ** 3)
+            if (self.device.type == "cuda" and torch.cuda.is_available())
+            else 0.0
+        )
+        epochs_completed = (step * self.batch_size) / n_train_samples
+        avg_sps = (step - start_step) / max(1e-5, total_time)
+
         print("\n" + "=" * 70)
         print(f"  Training {status} in {datetime.timedelta(seconds=int(total_time))}")
         print(f"  • Final Model Saved:     {self.checkpoint_dir}")
         if self.best_checkpoint_dir.exists():
-            print(f"  • Best Val Model Saved:  {self.best_checkpoint_dir} (val_loss={self.best_val_loss:.5f})")
+            print(f"  • Best Val Model Saved:  {self.best_checkpoint_dir} (val_loss={self.best_val_loss:.5f} @ step {self.best_val_step})")
         print(f"  • Periodic Snapshots:    {self.periodic_checkpoints_dir}")
         print(f"  • Loss Curve:            {self.loss_plot_file}")
         print(f"  • CSV Metrics Log:       {self.log_csv_file}")
@@ -1575,6 +1823,22 @@ class RobotTrainer:
             "loss_plot": str(self.loss_plot_file),
             "csv_log": str(self.log_csv_file),
             "total_time_s": total_time,
+            "avg_steps_per_sec": avg_sps,
+            "epochs_completed": epochs_completed,
+            "peak_vram_gb": peak_vram_gb,
+            "n_train_episodes": n_train_episodes,
+            "n_val_episodes": n_val_episodes,
+            "n_train_frames": len(train_dataset),
+            "n_val_frames": len(val_dataset) if val_dataset is not None else 0,
+            "final_train_loss": last_train_loss,
+            "final_val_loss": last_val_loss,
+            "best_val_loss": None if not math.isfinite(self.best_val_loss) else self.best_val_loss,
+            "best_val_step": self.best_val_step,
+            "best_val_l1": self.best_val_metrics.get("val_l1"),
+            "best_val_kl": self.best_val_metrics.get("val_kl"),
+            "best_val_joint_mae_deg": self.best_val_metrics.get("val_joint_mae_deg"),
+            "best_val_gripper_mae_mm": self.best_val_metrics.get("val_gripper_mae_mm"),
+            "saved_checkpoints": list(self.saved_checkpoints),
         }
 
 

@@ -195,6 +195,60 @@ except ImportError:
 # Camera discovery is provided by camera_utils.detect_available_cameras
 
 
+def scan_checkpoints_in_folder(root_dir: Path) -> List[Tuple[str, Path]]:
+    """
+    Recursively scans `root_dir` and all of its subfolders for model checkpoints
+    (any directory containing `config.json`), sorted cleanly per run with
+    `best_checkpoint` first, then `checkpoint`, then periodic step snapshots.
+    """
+    root = Path(root_dir).resolve()
+    if not root.exists() or not root.is_dir():
+        return []
+
+    found_dirs: List[Path] = []
+    if (root / "config.json").exists():
+        found_dirs.append(root)
+    for cfg_file in root.rglob("config.json"):
+        ckpt_dir = cfg_file.parent
+        # Skip hidden directories (e.g. .git) and avoid duplicating root
+        if ckpt_dir == root:
+            continue
+        try:
+            rel_parts = ckpt_dir.relative_to(root).parts
+        except ValueError:
+            continue
+        if any(part.startswith(".") for part in rel_parts):
+            continue
+        found_dirs.append(ckpt_dir)
+
+    def _sort_key(p: Path):
+        rel = p.relative_to(root) if p != root else Path(".")
+        parent_str = str(rel.parent)
+        name = p.name
+        if name == "best_checkpoint":
+            rank = 0
+        elif name == "checkpoint":
+            rank = 1
+        elif name.startswith("step_"):
+            rank = 2
+        else:
+            rank = 3
+        return (parent_str, rank, name)
+
+    found_dirs.sort(key=_sort_key)
+
+    results: List[Tuple[str, Path]] = []
+    for ckpt_dir in found_dirs:
+        if ckpt_dir == root:
+            label = f"{root.parent.name}/{root.name}" if root.parent.name else root.name
+        else:
+            label = str(ckpt_dir.relative_to(root))
+        if ckpt_dir.name == "best_checkpoint":
+            label = f"{label} [BEST VAL]"
+        results.append((label, ckpt_dir))
+    return results
+
+
 def _collect_run_checkpoints(run_dir: Path, display_prefix: str) -> List[Tuple[str, Path]]:
     """Collect best_checkpoint, final checkpoint, and periodic step snapshots from a single run folder."""
     found: List[Tuple[str, Path]] = []
@@ -1312,11 +1366,14 @@ class UR5ePolicyTesterStudio(QMainWindow):
         self.model_required_cams = 1
         self.model_camera_names = ["Workspace"]
 
-        # Model Checkpoint Path
+        # Model Folder (search root) & Active Loaded Checkpoint Path
+        default_search_root = DEFAULT_TRAIN_DIR.parent if DEFAULT_TRAIN_DIR.parent.exists() else DEFAULT_TRAIN_DIR
         if model_path:
             self.active_model_path = Path(model_path).resolve()
+            self.model_search_dir = self.active_model_path
         else:
-            detected = scan_available_checkpoints()
+            self.model_search_dir = default_search_root.resolve()
+            detected = scan_checkpoints_in_folder(self.model_search_dir)
             if detected:
                 self.active_model_path = detected[0][1]
             else:
@@ -1555,10 +1612,10 @@ class UR5ePolicyTesterStudio(QMainWindow):
         model_layout.setSpacing(6)
 
         row_picker = QHBoxLayout()
-        lbl_model = QLabel("Model Checkpoint:")
+        lbl_model = QLabel("Model Folder:")
         lbl_model.setStyleSheet("font-weight: bold; color: #94a3b8;")
-        self.txt_model_path = QLineEdit(str(self.active_model_path))
-        self.txt_model_path.setToolTip("Path to the checkpoint folder containing config.json and model.safetensors")
+        self.txt_model_path = QLineEdit(str(self.model_search_dir))
+        self.txt_model_path.setToolTip("Select a folder to list all checkpoints inside it and its subfolders")
         self.txt_model_path.returnPressed.connect(self.on_model_path_committed)
 
         self.btn_browse_model = QPushButton("📁 Browse...")
@@ -1582,13 +1639,13 @@ class UR5ePolicyTesterStudio(QMainWindow):
         row_picker.addWidget(self.btn_browse_model)
         model_layout.addLayout(row_picker)
 
-        # Quick-Selector for Detected Checkpoints
+        # Checkpoint Selector (scoped strictly to selected Model Folder and its subfolders)
         row_detect = QHBoxLayout()
-        lbl_quick = QLabel("Quick Select:")
+        lbl_quick = QLabel("Checkpoint:")
         lbl_quick.setStyleSheet("color: #64748b; font-size: 11px;")
         self.combo_checkpoints = QComboBox()
-        self.combo_checkpoints.setToolTip("Select from automatically detected trained models under outputs/train/")
-        self.populate_detected_checkpoints()
+        self.combo_checkpoints.setToolTip("Checkpoints found inside the selected Model Folder and all its subfolders. Click 'Reload Model' to load.")
+        self.populate_detected_checkpoints(self.model_search_dir)
         self.combo_checkpoints.currentIndexChanged.connect(self.on_quick_checkpoint_selected)
 
         self.btn_reload_model = QPushButton("⚡ Reload Model")
@@ -1605,12 +1662,18 @@ class UR5ePolicyTesterStudio(QMainWindow):
                 background-color: #475569;
             }
         """)
-        self.btn_reload_model.clicked.connect(self.inspect_selected_model)
+        self.btn_reload_model.clicked.connect(self.on_reload_model_clicked)
 
         row_detect.addWidget(lbl_quick)
         row_detect.addWidget(self.combo_checkpoints, stretch=1)
         row_detect.addWidget(self.btn_reload_model)
         model_layout.addLayout(row_detect)
+
+        # Currently Loaded Model Indicator
+        self.lbl_loaded_model = QLabel("Loaded Model: (none)")
+        self.lbl_loaded_model.setStyleSheet("color: #94a3b8; font-size: 10px; padding: 1px 2px;")
+        self.lbl_loaded_model.setWordWrap(True)
+        model_layout.addWidget(self.lbl_loaded_model)
 
         # Model Info Chip / Badge
         self.lbl_model_info = QLabel("Model: Inspecting checkpoint...")
@@ -2670,17 +2733,59 @@ class UR5ePolicyTesterStudio(QMainWindow):
     # -------------------------------------------------------------------------
     # Model Checkpoint Management Slots
     # -------------------------------------------------------------------------
-    def populate_detected_checkpoints(self):
+    def _format_loaded_model_display(self, ckpt_path: Path) -> str:
+        """Return a concise human-readable path for the currently loaded checkpoint."""
+        outputs_root = DEFAULT_TRAIN_DIR.parent.resolve()
+        try:
+            return str(ckpt_path.resolve().relative_to(outputs_root))
+        except ValueError:
+            try:
+                return str(ckpt_path.resolve().relative_to(self.model_search_dir.resolve()))
+            except ValueError:
+                return str(ckpt_path)
+
+    def _update_loaded_model_label(self):
+        if not hasattr(self, "lbl_loaded_model"):
+            return
+        loaded_str = self._format_loaded_model_display(self.active_model_path)
+        selected_str = self.combo_checkpoints.currentData() if hasattr(self, "combo_checkpoints") else None
+        pending_change = bool(
+            selected_str and Path(selected_str).resolve() != self.active_model_path.resolve()
+        )
+        if pending_change:
+            self.lbl_loaded_model.setText(
+                f"Currently loaded: {loaded_str}   (click 'Reload Model' to switch)"
+            )
+            self.lbl_loaded_model.setStyleSheet("color: #f59e0b; font-size: 10px; padding: 1px 2px;")
+        else:
+            self.lbl_loaded_model.setText(f"Currently loaded: {loaded_str}")
+            self.lbl_loaded_model.setStyleSheet("color: #94a3b8; font-size: 10px; padding: 1px 2px;")
+        self.lbl_loaded_model.setToolTip(str(self.active_model_path))
+
+    def populate_detected_checkpoints(self, folder: Optional[Path] = None):
+        target_dir = Path(folder).resolve() if folder is not None else self.model_search_dir
         self.combo_checkpoints.blockSignals(True)
         self.combo_checkpoints.clear()
-        detected = scan_available_checkpoints()
-        for name, path in detected:
-            self.combo_checkpoints.addItem(name, str(path))
+        detected = scan_checkpoints_in_folder(target_dir)
+        if detected:
+            selected_idx = 0
+            for i, (name, path) in enumerate(detected):
+                self.combo_checkpoints.addItem(name, str(path))
+                if path.resolve() == self.active_model_path.resolve():
+                    selected_idx = i
+            self.combo_checkpoints.setCurrentIndex(selected_idx)
+            self.combo_checkpoints.setEnabled(True)
+        else:
+            self.combo_checkpoints.addItem("(No checkpoints found in selected folder)", None)
+            self.combo_checkpoints.setEnabled(False)
         self.combo_checkpoints.blockSignals(False)
+        self._update_loaded_model_label()
 
     def on_browse_model_folder(self):
         outputs_root = DEFAULT_TRAIN_DIR.parent
-        if outputs_root.exists():
+        if self.model_search_dir.exists():
+            start_dir = str(self.model_search_dir)
+        elif outputs_root.exists():
             start_dir = str(outputs_root)
         elif DEFAULT_TRAIN_DIR.exists():
             start_dir = str(DEFAULT_TRAIN_DIR)
@@ -2688,30 +2793,43 @@ class UR5ePolicyTesterStudio(QMainWindow):
             start_dir = str(Path.cwd())
         chosen_dir = QFileDialog.getExistingDirectory(
             self,
-            "Select Trained Policy Checkpoint Directory",
+            "Select Folder Containing Model Checkpoints",
             start_dir,
             QFileDialog.Option.ShowDirsOnly,
         )
         if chosen_dir:
-            self.active_model_path = Path(chosen_dir).resolve()
-            self.txt_model_path.setText(str(self.active_model_path))
-            self.inspect_selected_model()
+            self.model_search_dir = Path(chosen_dir).resolve()
+            self.txt_model_path.setText(str(self.model_search_dir))
+            self.populate_detected_checkpoints(self.model_search_dir)
 
     def on_model_path_committed(self):
         text = self.txt_model_path.text().strip()
         if text:
-            self.active_model_path = Path(text).resolve()
-            self.inspect_selected_model()
+            self.model_search_dir = Path(text).resolve()
+            self.populate_detected_checkpoints(self.model_search_dir)
 
     def on_quick_checkpoint_selected(self, index: int):
-        path_str = self.combo_checkpoints.itemData(index)
+        self._update_loaded_model_label()
+
+    def on_reload_model_clicked(self):
+        # Refresh dropdown from current folder text if user typed a new path without pressing Enter
+        typed = self.txt_model_path.text().strip()
+        if typed and Path(typed).resolve() != self.model_search_dir.resolve():
+            self.model_search_dir = Path(typed).resolve()
+            self.populate_detected_checkpoints(self.model_search_dir)
+
+        path_str = self.combo_checkpoints.currentData()
         if path_str:
             self.active_model_path = Path(path_str).resolve()
-            self.txt_model_path.setText(str(self.active_model_path))
             self.inspect_selected_model()
+        else:
+            self.lbl_model_info.setText("⚠ No valid checkpoint selected in folder.")
+            self.lbl_model_info.setStyleSheet("background-color: #291518; color: #f87171; border: 1px solid #7f1d1d;")
+            self._update_loaded_model_label()
 
     def inspect_selected_model(self):
         """Reads config.json from checkpoint and displays model properties."""
+        self._update_loaded_model_label()
         p = self.active_model_path
         if not p.exists():
             self.lbl_model_info.setText(f"⚠ Directory not found: {p.name}")

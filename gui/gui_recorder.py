@@ -36,6 +36,10 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 import warnings
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 warnings.filterwarnings("ignore", message=".*pkg_resources is deprecated.*", category=UserWarning)
 
 import cv2
@@ -103,7 +107,7 @@ except ImportError:
 try:
     from lerobot.cameras.opencv import OpenCVCameraConfig
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
-    from ur5e import UR5eRobot, UR5eRobotConfig, make_robot_from_config
+    from hardware.ur5e import UR5eRobot, UR5eRobotConfig, make_robot_from_config
     LEROBOT_AVAILABLE = True
 except ImportError as _lerobot_err:
     LEROBOT_AVAILABLE = False
@@ -111,7 +115,7 @@ except ImportError as _lerobot_err:
 
 # Gamepad Cartesian Teleoperation Controller
 try:
-    from gamepad_controller import GamepadConfig, UR5eGamepadTeleop, PYGAME_AVAILABLE
+    from hardware.gamepad_controller import GamepadConfig, UR5eGamepadTeleop, PYGAME_AVAILABLE
     GAMEPAD_AVAILABLE = True
 except ImportError:
     GAMEPAD_AVAILABLE = False
@@ -121,7 +125,7 @@ except ImportError:
 
 # OnRobot 2FG Gripper Modbus TCP Controller
 try:
-    from onrobot_gripper import get_shared_gripper, OnRobot2FGModbus
+    from hardware.onrobot_gripper import get_shared_gripper, OnRobot2FGModbus
     ONROBOT_GRIPPER_AVAILABLE = True
 except ImportError:
     get_shared_gripper = None
@@ -130,8 +134,8 @@ except ImportError:
 
 # Hybrid Trajectory Assist & Min-Jerk Recovery
 try:
-    from path_manager import PathManager, TrajectoryPoint
-    from hybrid_path_runner import HybridPathWorker, HybridState
+    from hardware.path_manager import PathManager, TrajectoryPoint
+    from hardware.hybrid_path_runner import HybridPathWorker, HybridState
     HYBRID_AVAILABLE = True
 except ImportError as err:
     HYBRID_AVAILABLE = False
@@ -143,19 +147,19 @@ except ImportError as err:
 
 
 
-from camera_roi import (
+from hardware.camera_roi import (
     apply_roi_mask,
     format_roi_label,
     load_camera_roi_from_dir,
     normalize_roi,
 )
-from camera_utils import (
+from hardware.camera_utils import (
     detect_available_cameras,
     open_video_capture,
     resolve_camera_indices,
 )
-from camera_focus_widget import CameraFocusBar
-from dataset_utils import (
+from hardware.camera_focus_widget import CameraFocusBar
+from training.dataset_utils import (
     delete_episode_from_dataset,
     validate_lerobot_dataset,
 )
@@ -166,7 +170,7 @@ DEFAULT_CAMERA_INDEX = 4         # Fallback preference; auto-resolved to connect
 DEFAULT_CAMERA_2_INDEX = 6       # Fallback preference; auto-resolved to connected cameras at startup
 DEFAULT_FPS = 30
 DEFAULT_DATASET_NAME = "ur5e_cube_pick_place"
-DEFAULT_DATASETS_DIR = Path(__file__).resolve().parent / "datasets"
+DEFAULT_DATASETS_DIR = REPO_ROOT / "datasets"
 
 UR5E_JOINTS = [
     "shoulder_pan",
@@ -192,7 +196,7 @@ HOME_JOINTS_DICT = {
 
 # Default Start Position loaded dynamically from default_start_position.json
 try:
-    from start_position_config import (
+    from hardware.start_position_config import (
         get_default_start_joints_dict,
         get_default_start_joints_deg,
         get_default_start_gripper_mm,
@@ -588,8 +592,8 @@ class RobotRTDEWorker(QThread):
         # 1. Connect to UR5e or fallback to mock
         if not self.mock and LEROBOT_AVAILABLE:
             try:
-                from ur5e.configuration_ur5e import UR5eRobotConfig
-                from ur5e.robot_ur5e import UR5eRobot
+                from hardware.ur5e.configuration_ur5e import UR5eRobotConfig
+                from hardware.ur5e.robot_ur5e import UR5eRobot
                 config = UR5eRobotConfig(robot_ip=self.robot_ip)
                 self._robot = UR5eRobot(config)
                 self._robot.connect()
@@ -1592,7 +1596,7 @@ class UR5eRecorderStudio(QMainWindow):
         self.diagnostic_worker: Optional[HardwareTestWorker] = None
 
         # Asynchronous LeRobot Dataset Save Worker Thread
-        worker_script = Path(__file__).parent / "save_episode_worker.py"
+        worker_script = REPO_ROOT / "training" / "save_episode_worker.py"
         self.episode_save_thread = EpisodeSaveWorkerThread(worker_script=worker_script, parent=self)
         self.episode_save_thread.save_progress.connect(self._on_save_progress)
         self.episode_save_thread.episode_saved.connect(self._on_episode_saved)
@@ -4230,7 +4234,7 @@ class UR5eRecorderStudio(QMainWindow):
         self.combo_ref_path.clear()
         self.combo_ref_path.addItem("None (Manual Recording Mode)", None)
 
-        paths_dir = Path(__file__).resolve().parent / "reference_paths"
+        paths_dir = REPO_ROOT / "reference_paths"
         if paths_dir.is_dir():
             csv_files = sorted(list(paths_dir.glob("*.csv")) + list(paths_dir.glob("*.json")), reverse=True)
             for f in csv_files:
@@ -4254,7 +4258,7 @@ class UR5eRecorderStudio(QMainWindow):
             self.load_reference_path(Path(filepath_str))
 
     def browse_reference_path(self):
-        default_dir = str(Path(__file__).resolve().parent / "reference_paths")
+        default_dir = str(REPO_ROOT / "reference_paths")
         filepath_str, _ = QFileDialog.getOpenFileName(
             self,
             "Select Pre-Recorded Reference Path",
@@ -5301,7 +5305,7 @@ class UR5eRecorderStudio(QMainWindow):
             QMessageBox.warning(self, "Recording in Progress", "Cannot run hardware verification while recording an episode.")
             return
 
-        test_script = Path(__file__).resolve().parent / "test_lerobot_ur5e.py"
+        test_script = REPO_ROOT / "scripts" / "test_lerobot_ur5e.py"
         self.btn_test_hardware.setEnabled(False)
         self.btn_test_hardware.setText("⏳ Running Hardware Verification Suite...")
 

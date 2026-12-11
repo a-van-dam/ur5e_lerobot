@@ -1,0 +1,12 @@
+{
+  "description": "Example UR5e default start pose and OnRobot 2FG gripper opening. Copy to default_start_position.json (or click 'Set Start' in any GUI).",
+  "joints_deg": {
+    "shoulder_pan": -90.0,
+    "shoulder_lift": -60.0,
+    "elbow": -90.0,
+    "wrist_1": 140.0,
+    "wrist_2": -90.0,
+    "wrist_3": 122.0
+  },
+  "gripper_width_mm": 105.0
+}

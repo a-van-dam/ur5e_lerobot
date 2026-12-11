@@ -45,7 +45,7 @@ def resolve_dataset_path(ckpt_dir: Path, explicit_dataset: str | None) -> Path:
     if explicit_dataset:
         return Path(explicit_dataset).resolve()
 
-    repo_root = Path(__file__).resolve().parent
+    repo_root = Path(__file__).resolve().parent.parent
     for info_p in [ckpt_dir / "training_info.json", ckpt_dir.parent / "training_info.json"]:
         if info_p.exists():
             try:

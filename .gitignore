@@ -21,11 +21,18 @@ wheels/
 .installed.cfg
 *.egg
 
-# LeRobot Datasets & Recordings
+# LeRobot Datasets, Recordings & Trained Outputs
 datasets/
 outputs/
 *.mp4
 *.parquet
+
+# Reference Paths & Local Table / Camera Calibration (setup-specific)
+reference_paths/
+config/default_start_position.json
+config/camera_focus_config.json
+default_start_position.json
+camera_focus_config.json
 
 # VS Code / IDE
 .vscode/
@@ -34,4 +41,3 @@ outputs/
 # OS
 .DS_Store
 Thumbs.db
-

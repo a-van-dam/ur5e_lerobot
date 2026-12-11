@@ -63,7 +63,7 @@ except ImportError:
         def __enter__(self): return self
         def __exit__(self, *args): pass
 
-from path_manager import TrajectoryPoint, PathManager
+from hardware.path_manager import TrajectoryPoint, PathManager
 
 
 # =============================================================================
@@ -331,7 +331,7 @@ class HybridPathWorker(QThread):
         if self.robot_worker and hasattr(self.robot_worker, "get_latest_joints"):
             jd = self.robot_worker.get_latest_joints()
             if isinstance(jd, dict):
-                from start_position_config import UR5E_JOINT_NAMES
+                from hardware.start_position_config import UR5E_JOINT_NAMES
                 return [float(jd.get(j, 0.0)) for j in UR5E_JOINT_NAMES]
             elif isinstance(jd, (list, tuple)):
                 return [float(x) for x in jd[:6]]

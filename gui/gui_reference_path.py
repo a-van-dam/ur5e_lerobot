@@ -43,6 +43,10 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 import cv2
 import numpy as np
 
@@ -93,7 +97,7 @@ from PyQt6.QtWidgets import (
 )
 
 # Reference Path Backend Logic
-from path_manager import (
+from hardware.path_manager import (
     CSV_HEADER,
     PathManager,
     TrajectoryPoint,
@@ -102,7 +106,7 @@ from path_manager import (
 
 # Optional Gamepad Teleoperation Controller
 try:
-    from gamepad_controller import GamepadConfig, UR5eGamepadTeleop, PYGAME_AVAILABLE
+    from hardware.gamepad_controller import GamepadConfig, UR5eGamepadTeleop, PYGAME_AVAILABLE
     GAMEPAD_AVAILABLE = True
 except ImportError:
     GAMEPAD_AVAILABLE = False
@@ -112,7 +116,7 @@ except ImportError:
 
 # Optional OnRobot 2FG Modbus TCP Driver
 try:
-    from onrobot_gripper import OnRobot2FGModbus, get_shared_gripper
+    from hardware.onrobot_gripper import OnRobot2FGModbus, get_shared_gripper
     ONROBOT_GRIPPER_AVAILABLE = True
 except ImportError:
     OnRobot2FGModbus = None
@@ -121,8 +125,8 @@ except ImportError:
 
 # Optional LeRobot UR5e Driver
 try:
-    from ur5e.configuration_ur5e import UR5eRobotConfig
-    from ur5e.robot_ur5e import UR5eRobot
+    from hardware.ur5e.configuration_ur5e import UR5eRobotConfig
+    from hardware.ur5e.robot_ur5e import UR5eRobot
     LEROBOT_UR5E_AVAILABLE = True
 except ImportError:
     UR5eRobotConfig = None
@@ -130,12 +134,12 @@ except ImportError:
     LEROBOT_UR5E_AVAILABLE = False
 
 
-from camera_utils import (
+from hardware.camera_utils import (
     detect_available_cameras,
     open_video_capture,
     resolve_camera_indices,
 )
-from camera_focus_widget import CameraFocusBar
+from hardware.camera_focus_widget import CameraFocusBar
 
 # Default Network and Kinematic Configuration
 DEFAULT_ROBOT_IP = "192.168.1.102"
@@ -156,7 +160,7 @@ HOME_JOINTS_DICT: Dict[str, float] = {
 
 # Centralized start position loader from default_start_position.json
 try:
-    from start_position_config import (
+    from hardware.start_position_config import (
         get_default_start_joints_dict,
         get_default_start_gripper_mm,
         save_start_position as persist_start_position,

@@ -36,6 +36,11 @@ import math
 import os
 from pathlib import Path
 import socket
+import sys
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
@@ -54,7 +59,7 @@ except ImportError:
         RTDE_AVAILABLE = False
 
 try:
-    from onrobot_gripper import OnRobot2FGModbus, get_shared_gripper
+    from hardware.onrobot_gripper import OnRobot2FGModbus, get_shared_gripper
     ONROBOT_AVAILABLE = True
 except ImportError:
     OnRobot2FGModbus = None
@@ -70,7 +75,7 @@ if not logger.handlers:
 
 # Centralized start position loader (default_start_position.json)
 try:
-    from start_position_config import (
+    from hardware.start_position_config import (
         get_default_start_joints_deg,
         get_default_start_joints_rad,
         get_default_start_gripper_mm,
@@ -250,7 +255,7 @@ class PathManager:
         if base_dir is not None:
             self.project_root = Path(base_dir).resolve()
         else:
-            self.project_root = Path(__file__).resolve().parent
+            self.project_root = Path(__file__).resolve().parent.parent
 
         self.paths_dir = self.project_root / "reference_paths"
         self._ensure_paths_directory()

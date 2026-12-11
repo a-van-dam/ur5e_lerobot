@@ -29,8 +29,13 @@ import argparse
 from dataclasses import dataclass
 import math
 import os
+from pathlib import Path
 import socket
 import sys
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import warnings
@@ -130,7 +135,7 @@ except ImportError:
 
 # Standard default start pose loaded dynamically from default_start_position.json
 try:
-    from start_position_config import (
+    from hardware.start_position_config import (
         get_default_start_joints_deg,
         get_default_start_joints_rad,
         get_default_start_gripper_mm,
@@ -1271,7 +1276,7 @@ def run_standalone():
     teleop.set_enabled(True)
 
     try:
-        from onrobot_gripper import get_shared_gripper
+        from hardware.onrobot_gripper import get_shared_gripper
         gripper = get_shared_gripper(auto_connect=not args.mock)
         if gripper.is_connected:
             teleop.set_gripper(gripper)

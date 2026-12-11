@@ -23,6 +23,10 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
 import numpy as np
 import torch
 import torch.nn as nn
@@ -47,13 +51,13 @@ except ImportError as e:
     LEROBOT_IMPORT_ERROR = str(e)
 
 try:
-    from camera_roi import load_camera_roi_from_dir
+    from hardware.camera_roi import load_camera_roi_from_dir
 except ImportError:
     def load_camera_roi_from_dir(_):
         return {"workspace": None, "wrist": None}
 
 try:
-    from dataset_utils import validate_lerobot_dataset
+    from training.dataset_utils import validate_lerobot_dataset
 except ImportError:
     validate_lerobot_dataset = None
 
@@ -1049,7 +1053,7 @@ class RobotTrainer:
         """Recompute dataset normalization stats strictly from the specified episode indices."""
         try:
             import pyarrow.parquet as pq
-            from dataset_utils import _extract_episode_stats_dict, _aggregate_episode_stats_list
+            from training.dataset_utils import _extract_episode_stats_dict, _aggregate_episode_stats_list
 
             ep_files = sorted((self.dataset_path / "meta" / "episodes").rglob("*.parquet"))
             ep_set = set(int(e) for e in episode_indices)
@@ -1257,7 +1261,7 @@ class RobotTrainer:
                 raise RuntimeError(
                     f"Dataset integrity check FAILED for '{self.dataset_path.name}':\n"
                     f"{integrity.summary()}\n"
-                    f"Run `python dataset_utils.py \"{self.dataset_path}\" --repair` to repair before training."
+                    f"Run `python training/dataset_utils.py \"{self.dataset_path}\" --repair` to repair before training."
                 )
             print(f"[INTEGRITY] ✔ Dataset structure verified: {integrity.summary()}")
 

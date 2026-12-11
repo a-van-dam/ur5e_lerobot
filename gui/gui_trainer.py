@@ -30,6 +30,10 @@ import time
 from typing import Any, Dict, List, Optional
 import webbrowser
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 import numpy as np
 import torch
 
@@ -98,8 +102,8 @@ except Exception:
 
 # Import backend training manager from train_robot.py
 try:
-    import train_robot
-    from train_robot import (
+    from training import train_robot
+    from training.train_robot import (
         AUG_COLOR,
         AUG_CUTOUT,
         AUG_NOISE,
@@ -315,7 +319,7 @@ class UR5eTrainerStudio(QMainWindow):
         self.resize(1400, 900)
         self.setMinimumSize(1200, 760)
 
-        self.project_root = Path(__file__).resolve().parent
+        self.project_root = REPO_ROOT
         self.datasets_dir = self.project_root / "datasets"
         self.outputs_dir = self.project_root / "outputs" / "train"
 
@@ -1760,7 +1764,7 @@ class UR5eTrainerStudio(QMainWindow):
                 QMessageBox.warning(self, "No Checkpoint", "No trained checkpoint found to test.")
                 return
 
-        tester_script = self.project_root / "gui_tester.py"
+        tester_script = self.project_root / "gui" / "gui_tester.py"
         if not tester_script.exists():
             QMessageBox.critical(self, "Tester Not Found", f"Cannot find gui_tester.py at {tester_script}")
             return
@@ -1772,7 +1776,7 @@ class UR5eTrainerStudio(QMainWindow):
 
     def run_vision_sensitivity_check(self):
         """Runs check_vision_sensitivity.py offline on the active checkpoint and streams results to console."""
-        check_script = self.project_root / "check_vision_sensitivity.py"
+        check_script = self.project_root / "training" / "check_vision_sensitivity.py"
         if not check_script.exists():
             QMessageBox.warning(self, "Missing Script", f"Could not find {check_script}")
             return

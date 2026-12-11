@@ -22,7 +22,7 @@ from PyQt6.QtWidgets import (
     QSlider,
 )
 
-from camera_utils import (
+from hardware.camera_utils import (
     get_initial_focus_for_camera,
     query_camera_focus_capabilities,
     save_camera_focus_setting,

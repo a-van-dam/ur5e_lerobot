@@ -16,7 +16,14 @@ Usage:
 import sys
 import time
 import cv2
-from camera_utils import detect_available_cameras, open_video_capture
+import sys
+from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from hardware.camera_utils import detect_available_cameras, open_video_capture
 
 try:
     from PyQt6.QtCore import Qt, QTimer
@@ -29,7 +36,7 @@ try:
         QVBoxLayout,
         QWidget,
     )
-    from camera_focus_widget import CameraFocusBar
+    from hardware.camera_focus_widget import CameraFocusBar
     PYQT6_AVAILABLE = True
 except ImportError:
     PYQT6_AVAILABLE = False

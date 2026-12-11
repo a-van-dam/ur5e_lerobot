@@ -33,6 +33,10 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 import warnings
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 warnings.filterwarnings("ignore", message=".*pkg_resources is deprecated.*", category=UserWarning)
 
 import cv2
@@ -98,7 +102,7 @@ try:
     from lerobot.cameras.opencv import OpenCVCameraConfig
     from lerobot.policies import make_pre_post_processors
     from lerobot.policies.act import ACTPolicy
-    from ur5e import UR5eRobot, UR5eRobotConfig, make_robot_from_config
+    from hardware.ur5e import UR5eRobot, UR5eRobotConfig, make_robot_from_config
     LEROBOT_AVAILABLE = True
 except ImportError as err:
     LEROBOT_AVAILABLE = False
@@ -106,7 +110,7 @@ except ImportError as err:
 
 # Optional Gamepad Teleoperation Controller
 try:
-    from gamepad_controller import (
+    from hardware.gamepad_controller import (
         GamepadConfig,
         UR5eGamepadTeleop,
         get_recommended_config_for_name,
@@ -117,25 +121,25 @@ except ImportError:
 
 # OnRobot 2FG Gripper Modbus TCP Controller
 try:
-    from onrobot_gripper import get_shared_gripper, OnRobot2FGModbus
+    from hardware.onrobot_gripper import get_shared_gripper, OnRobot2FGModbus
     ONROBOT_GRIPPER_AVAILABLE = True
 except ImportError:
     get_shared_gripper = None
     OnRobot2FGModbus = None
     ONROBOT_GRIPPER_AVAILABLE = False
 
-from camera_roi import (
+from hardware.camera_roi import (
     apply_roi_mask,
     format_roi_label,
     load_camera_roi_from_dir,
     normalize_roi,
 )
-from camera_utils import (
+from hardware.camera_utils import (
     detect_available_cameras,
     open_video_capture,
     resolve_camera_indices,
 )
-from camera_focus_widget import CameraFocusBar
+from hardware.camera_focus_widget import CameraFocusBar
 
 # =============================================================================
 # Defaults & Global Constants
@@ -144,8 +148,8 @@ DEFAULT_ROBOT_IP = "192.168.1.102"
 DEFAULT_CAMERA_INDEX = 4         # Fallback preference; auto-resolved to connected cameras at startup
 DEFAULT_CAMERA_2_INDEX = 6       # Fallback preference; auto-resolved to connected cameras at startup
 DEFAULT_FPS = 30
-DEFAULT_TRAIN_DIR = Path(__file__).resolve().parent / "outputs" / "train"
-DEFAULT_EXPERIMENTS_DIR = Path(__file__).resolve().parent / "outputs" / "experiments"
+DEFAULT_TRAIN_DIR = REPO_ROOT / "outputs" / "train"
+DEFAULT_EXPERIMENTS_DIR = REPO_ROOT / "outputs" / "experiments"
 
 UR5E_JOINTS = [
     "shoulder_pan",
@@ -169,7 +173,7 @@ HOME_JOINTS_DICT = {
 
 # Default Start Position loaded dynamically from default_start_position.json
 try:
-    from start_position_config import (
+    from hardware.start_position_config import (
         get_default_start_joints_dict,
         get_default_start_joints_deg,
         get_default_start_gripper_mm,
@@ -653,8 +657,8 @@ class RobotRTDEWorker(QThread):
         # Connect to UR5e or fallback to simulated mock
         if not self.mock and LEROBOT_AVAILABLE:
             try:
-                from ur5e.configuration_ur5e import UR5eRobotConfig
-                from ur5e.robot_ur5e import UR5eRobot
+                from hardware.ur5e.configuration_ur5e import UR5eRobotConfig
+                from hardware.ur5e.robot_ur5e import UR5eRobot
                 config = UR5eRobotConfig(robot_ip=self.robot_ip)
                 self._robot = UR5eRobot(config)
                 self._robot.connect()

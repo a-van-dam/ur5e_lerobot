@@ -2,8 +2,15 @@ import math
 import time
 from typing import Any
 
-from ur5e import UR5eRobotConfig, make_robot_from_config
-from onrobot_gripper import OnRobot2FGModbus
+import sys
+from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from hardware.ur5e import UR5eRobotConfig, make_robot_from_config
+from hardware.onrobot_gripper import OnRobot2FGModbus
 
 
 def rad_to_deg_str(q_dict: dict[str, float]) -> str:

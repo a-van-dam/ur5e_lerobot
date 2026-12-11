@@ -34,7 +34,8 @@ UR5E_JOINT_NAMES = [
 FALLBACK_START_JOINTS_DEG = [-90.0, -40.0, -100.0, 120.0, -90.0, 120.0]
 FALLBACK_START_GRIPPER_MM = 105.0
 
-CONFIG_FILE_PATH = Path(__file__).resolve().parent / "default_start_position.json"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+CONFIG_FILE_PATH = REPO_ROOT / "config" / "default_start_position.json"
 
 
 def load_start_position(config_path: Optional[Union[str, Path]] = None) -> Tuple[Dict[str, float], float]:

@@ -1,15 +1,15 @@
 # UR5e Integration for Hugging Face LeRobot
 
-Hardware wrapper and demonstration collection toolkit for controlling a **Universal Robots UR5e** arm, recording synchronized multimodal datasets (6-DoF joint telemetry + USB camera feeds), and training imitation learning policies using [Hugging Face LeRobot](https://github.com/huggingface/lerobot).
+Hardware wrapper, PyQt6 teleoperation & training studios, and multi-dataset benchmarking suite for controlling a **Universal Robots UR5e** arm with an **OnRobot 2FG** gripper, recording synchronized dual-camera LeRobot v3.0 datasets, and training/evaluating imitation learning policies (ACT, Diffusion Policy, VQ-BeT) with [Hugging Face LeRobot](https://github.com/huggingface/lerobot).
 
 ---
 
 ## Architecture Overview
 
-```
+```text
        ┌──────────────────────── LeRobot Framework ────────────────────────┐
        │                                                                   │
-       │   lerobot-record / lerobot-dataset-viz / Policy Rollout           │
+       │   GUI Studios / Training Engine / Experiment Suite / Rollout      │
        │                                │                                  │
        │                     make_robot_from_config()                      │
        │                                │                                  │
@@ -22,14 +22,15 @@ Hardware wrapper and demonstration collection toolkit for controlling a **Univer
                  (Port 30004 RTDE)│           │ (Port 30002 Socket)
                                   ▼           ▼
                       ┌───────────────────────────┐
-                      │  Universal Robots UR5e   │
+                      │  Universal Robots UR5e    │
                       │  (PolyScope 192.168.1.x)  │
                       └───────────────────────────┘
 ```
 
-* **Telemetry (Port 30004)**: High-frequency (125 Hz) joint state streaming (`q`, `qd`, TCP pose) via `rtde_receive.RTDEReceiveInterface`.
-* **Motion & Freedrive (Port 30002)**: Direct URScript socket interface for point-to-point positioning (`movej`) and physical hand-guiding (`freedrive_mode`).
-* **Visual Feeds**: Integrated with LeRobot's unified camera subsystem (`OpenCVCameraConfig`) for 30 FPS video synchronization.
+* **Telemetry (Port 30004)**: 125 Hz joint state streaming (`q`, `qd`, TCP pose) via `rtde_receive.RTDEReceiveInterface`.
+* **Motion & Freedrive (Port 30002)**: Direct URScript socket interface (`movej`, `speedj`, `freedrive_mode`).
+* **Gripper (Modbus TCP)**: OnRobot 2FG gripper control (`hardware/onrobot_gripper.py`).
+* **Dual USB Cameras**: V4L2/MJPG capture with dynamic camera discovery, ROI masking, and software focus control (`hardware/camera_utils.py`).
 
 ---
 
@@ -37,15 +38,49 @@ Hardware wrapper and demonstration collection toolkit for controlling a **Univer
 
 ```text
 ur5e_lerobot/
-├── ur5e/                          # LeRobot hardware wrapper package
-│   ├── __init__.py
-│   ├── configuration_ur5e.py      # UR5eRobotConfig (Draccus-compatible)
-│   └── robot_ur5e.py              # UR5eRobot implementation
-├── gui_recorder.py                # Standalone PyQt6 Teleoperation & Dataset Studio
-├── test_lerobot_ur5e.py           # 5-phase comprehensive diagnostic suite
-├── test_freedrive.py              # 10-second physical hand-guiding test
-├── test_webcam.py                 # Live USB camera preview (/dev/video4)
-├── record_freedrive_dataset.py    # Demonstration recorder (LeRobot v2.0 format)
+├── gui/                                   # PyQt6 Desktop Applications
+│   ├── gui_recorder.py                    # Teleoperation, hybrid path & dataset recording studio
+│   ├── gui_reference_path.py              # Reference trajectory recorder & editor
+│   ├── gui_trainer.py                     # Single-model policy training studio
+│   ├── gui_experiment_suite.py            # Multi-dataset scaling & paper benchmark studio
+│   └── gui_tester.py                      # Autonomous closed-loop policy evaluation studio
+│
+├── training/                              # Training Engine, Integrity & Benchmark Tools
+│   ├── train_robot.py                     # Core LeRobot ACT / Diffusion / VQ-BeT trainer
+│   ├── dataset_utils.py                   # Dataset validation, safe episode deletion & repair
+│   ├── experiment_utils.py                # Nested data splits, state persistence & CSV/SVG exports
+│   ├── save_episode_worker.py             # Isolated subprocess H.264/Parquet episode encoder
+│   └── check_vision_sensitivity.py        # Offline visual-attention diagnostic
+│
+├── hardware/                              # Hardware Drivers, Cameras, Teleop & Path Control
+│   ├── ur5e/                              # LeRobot UR5e robot wrapper package
+│   │   ├── __init__.py
+│   │   ├── configuration_ur5e.py          # UR5eRobotConfig
+│   │   └── robot_ur5e.py                  # UR5eRobot implementation
+│   ├── onrobot_gripper.py                 # OnRobot 2FG Modbus TCP gripper controller
+│   ├── gamepad_controller.py              # Xbox controller teleoperation engine
+│   ├── path_manager.py                    # Reference path I/O, replay & smoothing
+│   ├── hybrid_path_runner.py              # Hybrid reference-path + manual takeover runner
+│   ├── camera_utils.py                    # V4L2 camera discovery, MJPG capture & focus API
+│   ├── camera_roi.py                      # Camera ROI black-out masking & metadata helpers
+│   ├── camera_focus_widget.py             # PyQt6 auto/manual focus control widget
+│   └── start_position_config.py           # Shared start-pose loader/saver
+│
+├── scripts/                               # CLI Utilities & Hardware Verification
+│   ├── test_lerobot_ur5e.py               # 5-phase UR5e + gripper diagnostic suite
+│   ├── test_webcam.py                     # Live USB camera & focus preview
+│   ├── test_freedrive.py                  # 10-second physical hand-guiding test
+│   ├── record_freedrive_dataset.py        # CLI freedrive demonstration recorder
+│   └── test_policy.py                     # CLI autonomous policy evaluation
+│
+├── config/                                # Local machine/table configs (gitignored)
+│   └── default_start_position.example.json
+│
+├── datasets/                              # (gitignored) Recorded LeRobot v3.0 datasets
+├── outputs/                               # (gitignored) Trained models & benchmark studies
+├── reference_paths/                       # (gitignored) Table-specific reference paths (*.csv)
+├── environment.yml
+├── requirements.txt
 ├── .gitignore
 └── README.md
 ```
@@ -56,78 +91,55 @@ ur5e_lerobot/
 
 1. **Conda Environment**:
    ```bash
-   conda activate lerobot
+   conda env create -f environment.yml
+   conda activate ur5e_lerobot
    ```
 
-2. **Dependencies**:
-   * `PyQt6`
-   * `opencv-python`
-   * `ur_rtde` / `rtde_receive`
-   * `lerobot` (Hugging Face)
-   * `torch`
-
-3. **Robot Network Configuration**:
-   * Default Robot IP: `192.168.1.102`
-   * Primary/Secondary Port: `30002`
-   * RTDE Port: `30004`
-   * Ensure host PC has a static IP on the same subnet (e.g. `192.168.1.100`, mask `255.255.255.0`).
+2. **Robot Network Configuration**:
+   * Default Robot IP: `192.168.1.102` (Port `30002` URScript, Port `30004` RTDE).
+   * Copy `config/default_start_position.example.json` to `config/default_start_position.json` (or click **Set Start** in any GUI) to save your table's home/start pose.
 
 ---
 
 ## Quickstart
 
-### 0. Launch the Teleoperation & Dataset Studio (Desktop GUI)
-Launch the full multithreaded PyQt6 studio for teleoperation and episodic dataset recording:
+Run all applications from the repository root:
+
+### 1. Record a Reference Path (Optional)
 ```bash
-python gui_recorder.py
+python gui/gui_reference_path.py
 ```
-* **Simulation / Mock Mode**: If you are testing the GUI without the physical UR5e arm or USB camera connected, run:
-  ```bash
-  python gui_recorder.py --mock
-  ```
-* **Hotkeys**:
-  - **`Space`**: Start / End demonstration episode. (Must be in Freedrive mode to start!)
-  - **`c`** or **`Left Arrow`**: Cancel and discard the active recording without saving.
-  - **`Esc`**: Stop session and safely lock robot joints.
-* **Hardware Diagnostics**: Click **"Run Full Hardware Test"** to execute `test_lerobot_ur5e.py` asynchronously inside the GUI console.
 
-### 1. Test Robot Telemetry & Bidirectional Motion (CLI)
-* **Phase 1**: Connection & feature introspection (`observation_features` & `action_features`).
-* **Phase 2**: 125 Hz RTDE telemetry benchmark (100 frame sampling & latency check).
-* **Phase 3**: Single-joint nudge & return (+2° on Wrist 3).
-* **Phase 4**: Coordinated multi-joint displacement (+5° on Base, +5° on Wrist 2).
-* **Phase 5**: Safe teardown.
-
-### 2. Verify USB Camera Feed
-Check camera framing and lighting:
+### 2. Record Demonstrations (Dataset Studio)
 ```bash
-python test_webcam.py
+python gui/gui_recorder.py
+# Without physical hardware:
+python gui/gui_recorder.py --mock
 ```
-* Opens live feed from `/dev/video4`. Press `q` to quit.
+* Hotkeys: **`Space`** Start/End episode, **`C`** Cancel/Discard episode, **`Esc`** Stop session.
 
-### 3. Test Freedrive Hand-Guiding
-Test physical hand-teaching before recording:
+### 3. Train a Single Policy
 ```bash
-python test_freedrive.py
+python gui/gui_trainer.py
 ```
-* Enables freedrive mode for 10 seconds. You can grab and move the arm freely.
-* Prints real-time joint positions. Re-locks smoothly upon exit.
 
-### 4. Record Demonstrations with Camera Sync
-Record demonstration trajectories for policy training:
+### 4. Run a Multi-Dataset Scaling & Benchmark Study
 ```bash
-python record_freedrive_dataset.py
+python gui/gui_experiment_suite.py
 ```
-* Press **Enter** to start recording an episode and engage freedrive.
-* Perform the task by hand-guiding the arm.
-* Press **`q`** or **Space** in the camera window to stop the episode.
-* Automatically encodes H.264 MP4 video and Parquet joint metadata into `./datasets/ur5e_freedrive_demos/`.
+* Trains multiple models across datasets and nested data fractions (`100% / 75% / 50% / 25%`) with a fixed held-out validation split and exports paper-ready CSV tables and PNG/SVG plots into `outputs/experiments/<study_name>/exports/`.
 
-### 5. Inspect in LeRobot Web GUI
-Visualize recorded trajectories, video feeds, and joint plots:
+### 5. Evaluate Trained Policies on the Robot
 ```bash
-conda activate lerobot
-lerobot-dataset-viz --repo-id local/ur5e_freedrive_demos --root ./datasets/ur5e_freedrive_demos --episode-index 0
+python gui/gui_tester.py
+# Simulation / mock mode:
+python gui/gui_tester.py --mock
 ```
-> **Note**: Visualizing with Rerun requires `rerun-sdk` (`pip install rerun-sdk`).
 
+### 6. CLI Diagnostics & Utilities
+```bash
+python scripts/test_lerobot_ur5e.py        # 5-phase UR5e + gripper verification
+python scripts/test_webcam.py              # Live USB camera & manual focus check
+python scripts/test_freedrive.py           # 10s freedrive test
+python training/dataset_utils.py datasets/<name>   # Validate dataset integrity
+```

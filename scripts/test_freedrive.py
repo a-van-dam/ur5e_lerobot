@@ -1,6 +1,13 @@
 import math
 import time
-from ur5e import UR5eRobotConfig, make_robot_from_config
+import sys
+from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from hardware.ur5e import UR5eRobotConfig, make_robot_from_config
 
 ROBOT_IP = "192.168.1.102"
 FREEDRIVE_DURATION_S = 20.0

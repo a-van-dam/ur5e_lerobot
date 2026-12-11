@@ -9,14 +9,21 @@ import torch
 
 from lerobot.cameras.opencv import OpenCVCameraConfig
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
-from ur5e import UR5eRobotConfig, make_robot_from_config
-from camera_utils import detect_available_cameras, resolve_camera_indices
+import sys
+from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from hardware.ur5e import UR5eRobotConfig, make_robot_from_config
+from hardware.camera_utils import detect_available_cameras, resolve_camera_indices
 
 ROBOT_IP = "192.168.1.102"
 CAMERA_INDEX = resolve_camera_indices(detect_available_cameras(), 4, None)[0]
 FPS = 30               # Target recording frequency
 DATASET_REPO = "local/ur5e_freedrive_demos"
-OUTPUT_DIR = Path(__file__).resolve().parent / "datasets" / "ur5e_freedrive_demos"
+OUTPUT_DIR = _REPO_ROOT / "datasets" / "ur5e_freedrive_demos"
 
 UR5E_JOINTS = [
     "shoulder_pan",

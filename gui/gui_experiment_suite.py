@@ -30,6 +30,10 @@ import time
 import traceback
 from typing import Any, Dict, List, Optional
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 import torch
 
 from PyQt6.QtCore import (
@@ -79,8 +83,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from dataset_utils import validate_lerobot_dataset
-from experiment_utils import (
+from training.dataset_utils import validate_lerobot_dataset
+from training.experiment_utils import (
     build_study_plan,
     export_study_results,
     load_study_files,
@@ -90,7 +94,7 @@ from experiment_utils import (
     save_study_files,
     save_study_state,
 )
-from train_robot import (
+from training.train_robot import (
     AVAILABLE_OPTIMIZERS,
     DEFAULT_CHUNK_SIZE,
     GRAD_CLIP_NORM,
@@ -384,7 +388,7 @@ class UR5eExperimentSuiteStudio(QMainWindow):
         self.resize(1440, 920)
         self.setMinimumSize(1240, 780)
 
-        self.project_root = Path(__file__).resolve().parent
+        self.project_root = REPO_ROOT
         self.datasets_dir = self.project_root / "datasets"
         self.experiments_dir = self.project_root / "outputs" / "experiments"
 
@@ -1908,7 +1912,7 @@ class UR5eExperimentSuiteStudio(QMainWindow):
             QMessageBox.critical(self, "Export Failed", f"Could not export study results:\n{exc}")
 
     def on_launch_gui_tester(self):
-        tester = self.project_root / "gui_tester.py"
+        tester = self.project_root / "gui" / "gui_tester.py"
         if tester.exists():
             subprocess.Popen([sys.executable, str(tester)])
 

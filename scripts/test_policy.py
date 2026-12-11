@@ -29,6 +29,10 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
 import cv2
 import numpy as np
 import torch
@@ -37,7 +41,7 @@ import torch
 try:
     from lerobot.policies import make_pre_post_processors
     from lerobot.policies.act import ACTPolicy
-    from ur5e import UR5E_JOINTS, UR5eRobot, UR5eRobotConfig, make_robot_from_config
+    from hardware.ur5e import UR5E_JOINTS, UR5eRobot, UR5eRobotConfig, make_robot_from_config
     LEROBOT_AVAILABLE = True
 except ImportError as err:
     LEROBOT_AVAILABLE = False
@@ -45,7 +49,7 @@ except ImportError as err:
 
 # Optional OnRobot 2FG Gripper Modbus TCP driver
 try:
-    from onrobot_gripper import get_shared_gripper, OnRobot2FGModbus
+    from hardware.onrobot_gripper import get_shared_gripper, OnRobot2FGModbus
     ONROBOT_GRIPPER_AVAILABLE = True
 except ImportError:
     get_shared_gripper = None
@@ -53,7 +57,7 @@ except ImportError:
     ONROBOT_GRIPPER_AVAILABLE = False
 
 try:
-    from camera_roi import apply_roi_mask, load_camera_roi_from_dir
+    from hardware.camera_roi import apply_roi_mask, load_camera_roi_from_dir
 except ImportError:
     def apply_roi_mask(frame, _roi):
         return frame
@@ -111,7 +115,7 @@ class CameraStream:
         self.cap: Optional[cv2.VideoCapture] = None
 
     def open(self, warmup_frames: int = 10):
-        from camera_utils import open_video_capture
+        from hardware.camera_utils import open_video_capture
         self.cap = open_video_capture(self.camera_index, width=640, height=480, fps=CONTROL_LOOP_FPS)
         if not self.cap.isOpened():
             raise RuntimeError(f"Could not open camera device /dev/video{self.camera_index}.")
@@ -150,7 +154,7 @@ class MockUR5eRobot:
         self._freedrive_active = False
         self.sock = None
         try:
-            from start_position_config import get_default_start_joints_dict
+            from hardware.start_position_config import get_default_start_joints_dict
             _sp_dict = get_default_start_joints_dict()
             self._joints = {f"{k}.pos": math.radians(v) for k, v in _sp_dict.items()}
         except Exception:

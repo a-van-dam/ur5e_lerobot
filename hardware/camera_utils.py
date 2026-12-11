@@ -43,7 +43,8 @@ _V4L2_CID_FOCUS_ABSOLUTE = 0x009A090A
 _V4L2_CID_FOCUS_AUTO = 0x009A090C
 _V4L2_CTRL_FLAG_DISABLED = 0x0001
 
-FOCUS_CONFIG_PATH = Path(__file__).resolve().parent / "camera_focus_config.json"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+FOCUS_CONFIG_PATH = REPO_ROOT / "config" / "camera_focus_config.json"
 
 
 def is_v4l2_capture_device(dev_path: str) -> Optional[bool]:
@@ -348,6 +349,7 @@ def save_camera_focus_setting(device_key: str, focus_value: int) -> None:
     try:
         data = load_camera_focus_settings()
         data[str(device_key)] = {"focus_value": int(focus_value)}
+        FOCUS_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
         FOCUS_CONFIG_PATH.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     except Exception:
         pass

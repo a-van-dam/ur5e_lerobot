@@ -24,7 +24,7 @@ Run all GUIs from the repository root directory:
 ```bash
 python gui/gui_reference_path.py
 ```
-Records and manages reusable baseline trajectories saved in `reference_paths/*.csv` (ignored by Git since they are specific to your table and setup).
+Records and manages reusable baseline trajectories saved in `reference_paths/*.csv`.
 - Record trajectories via Freedrive or Xbox gamepad, preview/replay them deterministically, and save or update your table's default start pose (`config/default_start_position.json`).
 - Includes live dual-camera views with software focus controls and manual 6-DoF joint jogging.
 
